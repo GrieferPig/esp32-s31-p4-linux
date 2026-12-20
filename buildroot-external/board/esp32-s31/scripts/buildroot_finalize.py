@@ -10,7 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-BOARDS = ("generic", "coreboard", "korvo")
+BOARDS = ("generic", "coreboard", "korvo", "waveshare-zero")
 ARTIFACTS = ("spl_app.bin", "u-boot.itb", "xipImage", "rootfs.squashfs",
              "radio.bin", "radio-split.json")
 RADIO_PARTITION_OFFSET = 0x6E000
