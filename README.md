@@ -1,9 +1,9 @@
-# Linux 6.18 for ESP32-S31 and ESP32-P4
+# Linux 6.18 LTS for ESP32-S31 and ESP32-P4
 
-MMU RV32 Linux running natively on Espressif RISC-V microcontrollers:
+Native RV32 Linux on Espressif microcontrollers
 
-- **ESP32-S31**
-- **ESP32-P4** (Yes, it's *technically* [MMU Linux](#mmu-flavored-mmu))
+- **ESP32-S31** — Sv32, dual-core SMP, Wi-Fi and Bluetooth.
+- **ESP32-P4** — (Yes, it's *technically* [MMU Linux](#mmu-flavored-mmu))
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/GrieferPig/esp32-s31-linux-docs/main/bootlog.png"
@@ -13,31 +13,36 @@ MMU RV32 Linux running natively on Espressif RISC-V microcontrollers:
 
 ## Quick Start
 
-Flash a precompiled image from [Releases](https://github.com/GrieferPig/esp32-s31-linux/releases):
+Download the image for your board from the [latest release](https://github.com/GrieferPig/esp32-s31-p4-linux/releases/latest).
 
-- **ESP32-S31**: `s31-generic_full_flash.bin`, `s31-coreboard_full_flash.bin`, `s31-korvo_full_flash.bin`
-- **ESP32-P4**: `p4-generic_full_flash.bin`, `p4-waveshare-wifi6-dev-kit_full_flash.bin`, `p4-waveshare-pico_full_flash.bin`
+| Board | Flash image |
+|---|---|
+| ESP32-S31-Function-CoreBoard-1 | [`s31-coreboard_full_flash.bin`](https://github.com/GrieferPig/esp32-s31-p4-linux/releases/latest/download/s31-coreboard_full_flash.bin) |
+| ESP32-S31-Korvo-1 | [`s31-korvo_full_flash.bin`](https://github.com/GrieferPig/esp32-s31-p4-linux/releases/latest/download/s31-korvo_full_flash.bin) |
+| ESP32-S31 (generic) | [`s31-generic_full_flash.bin`](https://github.com/GrieferPig/esp32-s31-p4-linux/releases/latest/download/s31-generic_full_flash.bin) |
+| Waveshare ESP32-P4-WIFI6-DEV-KIT | [`p4-waveshare-wifi6-dev-kit_full_flash.bin`](https://github.com/GrieferPig/esp32-s31-p4-linux/releases/latest/download/p4-waveshare-wifi6-dev-kit_full_flash.bin) |
+| Waveshare ESP32-P4-Pico | [`p4-waveshare-pico_full_flash.bin`](https://github.com/GrieferPig/esp32-s31-p4-linux/releases/latest/download/p4-waveshare-pico_full_flash.bin) |
+| ESP32-P4 (generic) | [`p4-generic_full_flash.bin`](https://github.com/GrieferPig/esp32-s31-p4-linux/releases/latest/download/p4-generic_full_flash.bin) |
 
-> The generic images are intended for boards that aren't explicitly supported by this project. They have only the internal peripherals enabled by default. You can add support by adapting an existing device tree source and porting peripheral configurations to your board. (A PR for device support would be appreciated!)
+Generic images enable only on-chip peripherals. To support another board, adapt an existing device tree. PRs welcome!
 
-Or build locally:
+### Building from source
+
+Run `git submodule update --init buildroot` once to fetch Buildroot, then build for your chip.
 
 ```sh
 make TARGET=esp32s31 image
+# or
 make TARGET=esp32p4 image
 ```
 
-For more info, visit the [get started guide](https://grieferpig.github.io/esp32-s31-linux-docs/en/get-started/).
-
 ## Documentation
 
-~[Over here](https://grieferpig.github.io/esp32-s31-linux-docs/en/get-started/)~
+~[Over here](...)~
 
 > Note: Outdated, updates pending.
 
-## Porting progress
-
-For a detailed overview of the porting progress, refer to [the support matrix](https://grieferpig.github.io/esp32-s31-linux-docs/en/resources/support-matrix.html).
+## Hardware support
 
 ### Legend
 
@@ -59,7 +64,7 @@ For a detailed overview of the porting progress, refer to [the support matrix](h
 | LP firmware and mailbox | 🟡 Experimental | 🟠 WIP |
 | Power management | 🟠 WIP | 🔴 Unsupported |
 
-### Radio
+### Wireless
 
 | Feature | ESP32-S31 | ESP32-P4 |
 |---|---|---|
