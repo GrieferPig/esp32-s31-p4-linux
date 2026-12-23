@@ -23,6 +23,11 @@ if [ -n "${BINARIES_DIR:-}" ] && [ -d "${target_dir}/usr/lib/esp32-overlays" ]; 
 		name="${dtbo##*/esp32p4-overlay-}"
 		install -D -m 0644 "$dtbo" "${target_dir}/usr/lib/esp32-overlays/${name}"
 	done
+	for dtbo in "${BINARIES_DIR}"/esp32p4-pico-*.dtbo "${BINARIES_DIR}"/esp32p4-devkit-*.dtbo; do
+		[ -f "$dtbo" ] || continue
+		name="${dtbo##*/esp32p4-}"
+		install -D -m 0644 "$dtbo" "${target_dir}/usr/lib/esp32-overlays/${name}"
+	done
 fi
 
 # Trim non-essential CPython stdlib modules/extensions and align shared libs to 64 KiB.
