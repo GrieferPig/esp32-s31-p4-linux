@@ -1,0 +1,1224 @@
+--- a/platform/linux/btstack_audio_alsa.c
++++ b/platform/linux/btstack_audio_alsa.c
+@@ -1,423 +1,594 @@
+ /*
+- * Copyright (C) 2025 BlueKitchen GmbH
++ * ESP32-S31 Linux ALSA audio backend for the BTstack A2DP demos.
+  *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- *
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- * 3. Neither the name of the copyright holders nor the names of
+- *    contributors may be used to endorse or promote products derived
+- *    from this software without specific prior written permission.
+- * 4. Any redistribution, use, or modification is done solely for
+- *    personal benefit and not for any commercial purpose or for
+- *    monetary gain.
+- *
+- * THIS SOFTWARE IS PROVIDED BY BLUEKITCHEN GMBH AND CONTRIBUTORS
+- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+- * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+- * FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL BLUEKITCHEN
+- * GMBH OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+- * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+- * BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+- * OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+- * AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+- * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+- * THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+- * SUCH DAMAGE.
+- *
+- * Please inquire about commercial licensing options at
+- * contact@bluekitchen-gmbh.com
++ * The targeted ALSA configuration is a minimal alsa-lib build without the
++ * mixer API.  Codec gains are therefore programmed through the raw control
++ * interface, and PCM uses hw:0,0 because the card aliases/configuration are
++ * not installed on the S31 root filesystem.
+  *
++ * PCM is non-blocking.  The BTstack run loop waits for ALSA poll readiness,
++ * writes playback periods or reads capture periods, and reports counters for
++ * buffer pressure and xruns.  Audio callbacks run on the BTstack thread.
+  */
+-#ifdef HAVE_ALSA
++
+ #define BTSTACK_FILE__ "btstack_audio_alsa.c"
+ 
+-#include <btstack_run_loop.h>
+ #include <alsa/asoundlib.h>
+-#include <stdio.h>
++#include <errno.h>
+ #include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+-#include <poll.h>
+ 
+ #include "btstack_debug.h"
+ #include "btstack_audio.h"
++#include "btstack_run_loop.h"
+ 
+-static const char* device = "default";
+-static const char* simple_mixer_name = "Master";
+-static snd_pcm_t *pcm_handle = NULL;
+-static snd_mixer_t *mixer_handle = NULL;
+-static snd_mixer_elem_t* master_volume = NULL;
+-static long volume_max;
+-static uint32_t current_sample_rate;
+-static uint8_t num_channels;
+-static void (*playback_callback)(int16_t *buffer, uint16_t num_samples, const btstack_audio_context_t * context);
+-
+-static unsigned int buffer_time = 500000;   /* ring buffer length in us */
+-static unsigned int period_time = 100000;   /* period time in us */
+-static int resample = 1;                    /* enable alsa-lib resampling */
+-static snd_output_t *output = NULL;
+-static snd_pcm_sframes_t buffer_size;
+-static snd_pcm_sframes_t period_size;
+-static int period_event = 0;                /* produce poll event after each period */
+-
+-static struct pollfd *ufds = NULL;
+-static int ufds_count;
+-// TODO: corner case handling
+-#if 0
+-/*
+- *   Underrun and suspend recovery
+- */
+-static int xrun_recovery(snd_pcm_t *handle, int err)
+-{
+-    printf("stream recovery\n");
+-    if (err == -EPIPE) {    /* under-run */
+-        err = snd_pcm_prepare(handle);
+-        if (err < 0)
+-            printf("Can't recovery from underrun, prepare failed: %s\n", snd_strerror(err));
+-        return 0;
+-    } else if (err == -ESTRPIPE) {
+-        while ((err = snd_pcm_resume(handle)) == -EAGAIN)
+-            sleep(1);   /* wait until the suspend flag is released */
+-        if (err < 0) {
+-            err = snd_pcm_prepare(handle);
+-            if (err < 0)
+-                printf("Can't recovery from suspend, prepare failed: %s\n", snd_strerror(err));
+-        }
+-        return 0;
+-    }
+-    return err;
++#define ALSA_S31_PERIOD_FRAMES 1008
++#define ALSA_S31_PERIODS       8
++#define ALSA_S31_MAX_CHANNELS  2
++
++static const char *alsa_pcm_device(void){
++    const char *device = getenv("BTSTACK_ALSA_DEVICE");
++    return (device != NULL && device[0] != 0) ? device : "hw:0,0";
+ }
+-#endif
+-
+-static btstack_data_source_t *btstack_audio_alsa_data_sources;
+ 
+-static void btstack_audio_alsa_handler(btstack_data_source_t * ds, btstack_data_source_callback_type_t callback_type) {
+-    int source_fd = ds->source.fd;
+-    int err;
+-
+-    for(int i=0; i<ufds_count; ++i ) {
+-        int fd = ufds[i].fd;
+-        short revents = 0;
+-        if( source_fd == fd ) {
+-            if( callback_type == DATA_SOURCE_CALLBACK_WRITE ) {
+-                revents |= POLLOUT;
+-            } else if( callback_type == DATA_SOURCE_CALLBACK_READ ) {
+-                revents |= POLLIN;
+-            }
+-        }
+-        ufds[i].revents = revents;
+-    }
+-    unsigned short revents;
+-    err = snd_pcm_poll_descriptors_revents( pcm_handle, ufds, ufds_count, &revents );
+-    if( err < 0 ) {
+-        fprintf(stderr, "Can't translate event poll results: %s\n", snd_strerror(err));
+-        return;
++/* -------------------------------------------------------------------------
++ * Raw ALSA control access.  This alsa-lib build exports snd_ctl_* but has no
++ * snd_mixer_* API or mixer headers.
++ * ------------------------------------------------------------------------- */
++typedef struct {
++    snd_ctl_t *handle;
++    unsigned int numid;
++    long minimum;
++    long maximum;
++    int available;
++} alsa_s31_integer_control_t;
++
++static int alsa_s31_control_open(alsa_s31_integer_control_t *control, const char *name){
++    memset(control, 0, sizeof(*control));
++    int err = snd_ctl_open(&control->handle, "hw:0", 0);
++    if (err < 0){
++        printf("ALSA control: open hw:0 failed: %s\n", snd_strerror(err));
++        return err;
++    }
++    snd_ctl_elem_list_t *list = NULL;
++    snd_ctl_elem_list_malloc(&list);
++    snd_ctl_elem_info_t *info = NULL;
++    snd_ctl_elem_info_malloc(&info);
++    err = snd_ctl_elem_list(control->handle, list);
++    if (err < 0){
++        printf("ALSA control: list query failed: %s\n", snd_strerror(err));
++        goto done;
++    }
++    unsigned int total = snd_ctl_elem_list_get_count(list);
++    err = snd_ctl_elem_list_alloc_space(list, total);
++    if (err < 0){
++        printf("ALSA control: list allocation failed: %s\n", snd_strerror(err));
++        goto done;
++    }
++    err = snd_ctl_elem_list(control->handle, list);
++    if (err < 0){
++        printf("ALSA control: list failed: %s\n", snd_strerror(err));
++        goto done;
++    }
++    unsigned int count = snd_ctl_elem_list_get_used(list);
++    for (unsigned int i = 0; i < count; i++){
++        memset(info, 0, snd_ctl_elem_info_sizeof());
++        snd_ctl_elem_info_set_numid(info, snd_ctl_elem_list_get_numid(list, i));
++        err = snd_ctl_elem_info(control->handle, info);
++        if (err < 0) continue;
++        if (snd_ctl_elem_info_get_type(info) != SND_CTL_ELEM_TYPE_INTEGER) continue;
++        if (strcmp(snd_ctl_elem_info_get_name(info), name) != 0) continue;
++        control->numid = snd_ctl_elem_info_get_numid(info);
++        control->minimum = snd_ctl_elem_info_get_min(info);
++        control->maximum = snd_ctl_elem_info_get_max(info);
++        control->available = 1;
++        err = 0;
++        goto done;
++    }
++    printf("ALSA control: integer control '%s' not found\n", name);
++    err = -ENOENT;
++done:
++    snd_ctl_elem_info_free(info);
++    snd_ctl_elem_list_free(list);
++    if (err < 0){
++        snd_ctl_close(control->handle);
++        memset(control, 0, sizeof(*control));
+     }
++    return err;
++}
+ 
+-    if( ( revents & POLLOUT ) != POLLOUT ) {
+-        return;
++static int alsa_s31_control_set(alsa_s31_integer_control_t *control, long value){
++    if (!control->available) return -ENODEV;
++    if (value < control->minimum) value = control->minimum;
++    if (value > control->maximum) value = control->maximum;
++    snd_ctl_elem_value_t *element = NULL;
++    snd_ctl_elem_value_malloc(&element);
++    snd_ctl_elem_value_set_numid(element, control->numid);
++    int err = snd_ctl_elem_read(control->handle, element);
++    if (err >= 0){
++        snd_ctl_elem_value_set_integer(element, 0, value);
++        err = snd_ctl_elem_write(control->handle, element);
+     }
++    snd_ctl_elem_value_free(element);
++    if (err < 0) printf("ALSA control: write numid %u value %ld failed: %s\n", control->numid, value, snd_strerror(err));
++    return err;
++}
+ 
+-    int16_t buffer[1024] = { 0 };
+-    playback_callback( buffer, 512, NULL );
+-    err = snd_pcm_writei( pcm_handle, buffer, 512 );
+-    if (err < 512) {
+-        fprintf(stderr, "Write error: %s\n", snd_strerror(err));
+-        return;
+-    }
++static void alsa_s31_control_close(alsa_s31_integer_control_t *control){
++    if (control->handle != NULL) snd_ctl_close(control->handle);
++    memset(control, 0, sizeof(*control));
+ }
+ 
+-static int alsa_mixer_init() {
+-    long min;
+-    int err;
+-    snd_mixer_selem_id_t *sid;
+-
+-    err = snd_mixer_open(&mixer_handle, 0);
+-     if( err < 0 ) {
+-        fprintf(stderr, "Cannot open mixer device: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    err = snd_mixer_attach(mixer_handle, device);
+-    if( err < 0 ) {
+-        fprintf(stderr, "Cannot attach mixer to device %s: %s\n", device, snd_strerror(err));
+-        return err;
+-    }
+-    err = snd_mixer_selem_register(mixer_handle, NULL, NULL);
+-      if( err < 0 ) {
+-        fprintf(stderr, "Can't register simple mixer device: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    err = snd_mixer_load(mixer_handle);
+-    if( err < 0 ) {
+-        fprintf(stderr, "Failed to load mixer: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    snd_mixer_selem_id_alloca(&sid);
+-    if( sid == NULL ) {
+-        fprintf(stderr, "Failed to allocate simple mixer ID: %s\n", snd_strerror(err));
+-        return err;
+-    }
++/* -------------------------------------------------------------------------
++ * Non-blocking PCM setup shared by sink and source.
++ * ------------------------------------------------------------------------- */
++static int alsa_s31_pcm_configure(snd_pcm_t **out_pcm, snd_pcm_stream_t direction, unsigned int channels,
++        unsigned int sample_rate, snd_pcm_uframes_t *out_period_frames, snd_pcm_uframes_t *out_buffer_frames){
++    snd_pcm_t *pcm = NULL;
++    snd_pcm_hw_params_t *hw = NULL;
++    snd_pcm_sw_params_t *sw = NULL;
++    snd_pcm_hw_params_alloca(&hw);
++    snd_pcm_sw_params_alloca(&sw);
++    const char *device = alsa_pcm_device();
++    int err = snd_pcm_open(&pcm, device, direction, SND_PCM_NONBLOCK);
++    if (err < 0){
++        printf("ALSA PCM: open %s %s failed: %s\n", device, direction == SND_PCM_STREAM_PLAYBACK ? "playback" : "capture", snd_strerror(err));
++        return err;
++    }
++    err = snd_pcm_hw_params_any(pcm, hw);
++    if (err >= 0) err = snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
++    if (err >= 0) err = snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE);
++    if (err >= 0) err = snd_pcm_hw_params_set_channels(pcm, hw, channels);
++    if (err >= 0) err = snd_pcm_hw_params_set_rate(pcm, hw, sample_rate, 0);
++    snd_pcm_uframes_t period_frames = ALSA_S31_PERIOD_FRAMES;
++    if (err >= 0) err = snd_pcm_hw_params_set_period_size(pcm, hw, period_frames, 0);
++    unsigned int periods = ALSA_S31_PERIODS;
++    if (err >= 0) err = snd_pcm_hw_params_set_periods(pcm, hw, periods, 0);
++    if (err >= 0) err = snd_pcm_hw_params(pcm, hw);
++    if (err < 0){
++        printf("ALSA PCM: hw params failed for %s: %s\n", device, snd_strerror(err));
++        goto fail;
++    }
++    snd_pcm_uframes_t buffer_frames = 0;
++    err = snd_pcm_hw_params_get_period_size(hw, &period_frames, NULL);
++    if (err >= 0) err = snd_pcm_hw_params_get_buffer_size(hw, &buffer_frames);
++    if (err < 0 || period_frames != ALSA_S31_PERIOD_FRAMES){
++        printf("ALSA PCM: unexpected negotiated geometry period=%lu buffer=%lu\n", (unsigned long)period_frames, (unsigned long)buffer_frames);
++        err = -EINVAL;
++        goto fail;
++    }
++    err = snd_pcm_sw_params_current(pcm, sw);
++    if (err >= 0 && direction == SND_PCM_STREAM_PLAYBACK){
++        err = snd_pcm_sw_params_set_start_threshold(pcm, sw, buffer_frames);
++        if (err >= 0) err = snd_pcm_sw_params_set_stop_threshold(pcm, sw, buffer_frames);
++        if (err >= 0) err = snd_pcm_sw_params_set_avail_min(pcm, sw, period_frames);
++    }
++    if (err >= 0) err = snd_pcm_sw_params(pcm, sw);
++    if (err < 0){
++        printf("ALSA PCM: sw params failed for %s: %s\n", device, snd_strerror(err));
++        goto fail;
++    }
++    *out_pcm = pcm;
++    *out_period_frames = period_frames;
++    *out_buffer_frames = buffer_frames;
++    printf("ALSA PCM: %s %s rate=%u channels=%u S16_LE period=%lu frames buffer=%lu frames (%lu periods)\n",
++            direction == SND_PCM_STREAM_PLAYBACK ? "playback" : "capture", device, sample_rate, channels,
++            (unsigned long)period_frames, (unsigned long)buffer_frames, (unsigned long)(buffer_frames / period_frames));
++    return 0;
++fail:
++    snd_pcm_close(pcm);
++    return err;
++}
+ 
+-    snd_mixer_selem_id_set_index(sid, 0);
+-    snd_mixer_selem_id_set_name(sid, simple_mixer_name);
+-    master_volume = snd_mixer_find_selem(mixer_handle, sid);
+-    if( master_volume == NULL ) {
+-        fprintf(stderr, "Master volume not found: %s\n", snd_strerror(err));
+-        return err;
++/* Register one BTstack data source per ALSA poll descriptor. */
++static int alsa_s31_poll_sources_add(snd_pcm_t *pcm, void (*handler)(struct btstack_data_source *, btstack_data_source_callback_type_t),
++        struct pollfd **out_pollfds, btstack_data_source_t **out_sources, int *out_count){
++    int count = snd_pcm_poll_descriptors_count(pcm);
++    if (count <= 0){
++        printf("ALSA PCM: invalid poll descriptor count %d\n", count);
++        return count < 0 ? count : -EINVAL;
++    }
++    struct pollfd *pollfds = calloc((size_t)count, sizeof(*pollfds));
++    btstack_data_source_t *sources = calloc((size_t)count, sizeof(*sources));
++    if (pollfds == NULL || sources == NULL){
++        free(pollfds); free(sources);
++        return -ENOMEM;
+     }
+-    err = snd_mixer_selem_get_playback_volume_range(master_volume, &min, &volume_max);
+-    if( err < 0 ) {
+-        fprintf(stderr, "Failed to query mixer range: %s\n", snd_strerror(err));
++    int err = snd_pcm_poll_descriptors(pcm, pollfds, (unsigned int)count);
++    if (err < 0){
++        free(pollfds); free(sources);
+         return err;
+     }
++    for (int i = 0; i < count; i++){
++        btstack_data_source_t *ds = &sources[i];
++        ds->source.fd = pollfds[i].fd;
++        btstack_run_loop_set_data_source_handler(ds, handler);
++        btstack_run_loop_add_data_source(ds);
++    }
++    *out_pollfds = pollfds;
++    *out_sources = sources;
++    *out_count = count;
+     return 0;
+ }
+ 
+-static int alsa_init(uint8_t channels, uint32_t samplerate, void (*playback)(int16_t * buffer, uint16_t num_samples, const btstack_audio_context_t * timeinfo)) {
+-    int err, dir;
+-    snd_pcm_hw_params_t *hw_params;
+-    snd_pcm_sw_params_t *sw_params;
+-    unsigned int rrate;
+-    snd_pcm_uframes_t size;
+-
+-    err = snd_output_stdio_attach(&output, stdout, 0);
+-    if (err < 0) {
+-        fprintf(stderr, "Output failed: %s\n", snd_strerror(err));
+-        return err;
+-    }
++static void alsa_s31_poll_sources_remove(btstack_data_source_t **sources, struct pollfd **pollfds, int *count){
++    if (*sources != NULL){
++        for (int i = 0; i < *count; i++) (void)btstack_run_loop_remove_data_source(&(*sources)[i]);
++    }
++    free(*sources); *sources = NULL;
++    free(*pollfds); *pollfds = NULL;
++    *count = 0;
++}
+ 
+-    err = snd_pcm_open(&pcm_handle, device, SND_PCM_STREAM_PLAYBACK, 0);
+-    if(err < 0) {
+-        fprintf(stderr, "Cannot open audio device: %s\n", snd_strerror(err));
+-        return err;
++static int alsa_s31_get_revents(snd_pcm_t *pcm, btstack_data_source_t *ds, btstack_data_source_callback_type_t callback_type,
++        struct pollfd *pollfds, int count, unsigned short *out_revents){
++    int source_fd = ds->source.fd;
++    for (int i = 0; i < count; i++){
++        short events = 0;
++        if (pollfds[i].fd == source_fd){
++            if (callback_type == DATA_SOURCE_CALLBACK_WRITE) events |= POLLOUT;
++            if (callback_type == DATA_SOURCE_CALLBACK_READ)  events |= POLLIN;
++        }
++        pollfds[i].revents = events;
+     }
++    *out_revents = 0;
++    return snd_pcm_poll_descriptors_revents(pcm, pollfds, (unsigned int)count, out_revents);
++}
+ 
+-    snd_pcm_hw_params_alloca(&hw_params);
+-    if( hw_params == NULL ) {
+-       fprintf(stderr, "Failed to allocate simple mixer ID: %s\n", snd_strerror(err));
+-       return err;
+-    }
+-    /* choose all parameters */
+-    err = snd_pcm_hw_params_any(pcm_handle, hw_params);
+-    if (err < 0) {
+-        fprintf(stderr, "Broken configuration for playback: no configurations available: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    /* set hardware resampling */
+-    err = snd_pcm_hw_params_set_rate_resample(pcm_handle, hw_params, resample);
+-    if (err < 0) {
+-        fprintf(stderr, "Resampling setup failed for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    /* set the interleaved read/write format */
+-    err = snd_pcm_hw_params_set_access(pcm_handle, hw_params, SND_PCM_ACCESS_RW_INTERLEAVED);
+-    if (err < 0) {
+-        fprintf(stderr, "Access type not available for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    /* set the sample format */
+-    err = snd_pcm_hw_params_set_format(pcm_handle, hw_params, SND_PCM_FORMAT_S16_LE);
+-    if (err < 0) {
+-        fprintf(stderr, "Sample format not available for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    /* set the count of channels */
+-    err = snd_pcm_hw_params_set_channels(pcm_handle, hw_params, channels);
+-    if (err < 0) {
+-        fprintf(stderr, "Channels count (%u) not available for playbacks: %s\n", channels, snd_strerror(err));
+-        return err;
+-    }
+-    /* set the stream rate */
+-    rrate = samplerate;
+-    err = snd_pcm_hw_params_set_rate_near(pcm_handle, hw_params, &rrate, 0);
+-    if (err < 0) {
+-        fprintf(stderr, "Rate %uHz not available for playback: %s\n", samplerate, snd_strerror(err));
+-        return err;
+-    }
+-    if (rrate != samplerate) {
+-        fprintf(stderr, "Rate doesn't match (requested %uHz, get %iHz)\n", samplerate, err);
+-        return -EINVAL;
+-    }
+-    /* set the buffer time */
+-    err = snd_pcm_hw_params_set_buffer_time_near(pcm_handle, hw_params, &buffer_time, &dir);
+-    if (err < 0) {
+-        fprintf(stderr, "Unable to set buffer time %u for playback: %s\n", buffer_time, snd_strerror(err));
+-        return err;
+-    }
+-    err = snd_pcm_hw_params_get_buffer_size(hw_params, &size);
+-    if (err < 0) {
+-        fprintf(stderr, "Unable to get buffer size for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    buffer_size = size;
+-    /* set the period time */
+-    err = snd_pcm_hw_params_set_period_time_near(pcm_handle, hw_params, &period_time, &dir);
+-    if (err < 0) {
+-        fprintf(stderr, "Unable to set period time %u for playback: %s\n", period_time, snd_strerror(err));
+-        return err;
++/* -------------------------------------------------------------------------
++ * Playback sink.
++ * ------------------------------------------------------------------------- */
++typedef struct {
++    snd_pcm_t *pcm;
++    struct pollfd *pollfds;
++    btstack_data_source_t *sources;
++    int poll_count;
++    snd_pcm_uframes_t period_frames;
++    snd_pcm_uframes_t buffer_frames;
++    unsigned int channels;
++    unsigned int sample_rate;
++    int running;
++    int16_t period_samples[ALSA_S31_PERIOD_FRAMES * ALSA_S31_MAX_CHANNELS];
++    unsigned int pending_frames;
++    unsigned int pending_offset;
++    void (*playback)(int16_t *buffer, uint16_t num_samples, const btstack_audio_context_t *timeinfo);
++    alsa_s31_integer_control_t dac_volume;
++    unsigned long long frames_written;
++    unsigned long long periods_written;
++    unsigned long long callbacks;
++    unsigned long long partial_writes;
++    unsigned long long underruns;
++    unsigned long long recoveries;
++    unsigned long long write_errors;
++    unsigned long long recover_errors;
++} alsa_s31_sink_state_t;
++
++static alsa_s31_sink_state_t alsa_s31_sink;
++static void alsa_s31_sink_close(void);
++
++static void alsa_s31_sink_print_stats(const char *where){
++    printf("ALSA sink stats [%s]: frames_written=%llu periods_written=%llu callbacks=%llu partial_writes=%llu underruns=%llu recoveries=%llu write_errors=%llu recover_errors=%llu\n",
++            where, alsa_s31_sink.frames_written, alsa_s31_sink.periods_written, alsa_s31_sink.callbacks,
++            alsa_s31_sink.partial_writes, alsa_s31_sink.underruns, alsa_s31_sink.recoveries,
++            alsa_s31_sink.write_errors, alsa_s31_sink.recover_errors);
++}
++
++static void alsa_s31_sink_process(struct btstack_data_source *ds, btstack_data_source_callback_type_t callback_type){
++    if (!alsa_s31_sink.running || alsa_s31_sink.pcm == NULL) return;
++    unsigned short revents = 0;
++    int err = alsa_s31_get_revents(alsa_s31_sink.pcm, ds, callback_type, alsa_s31_sink.pollfds, alsa_s31_sink.poll_count, &revents);
++    if (err < 0){
++        alsa_s31_sink.write_errors++;
++        return;
+     }
+-    err = snd_pcm_hw_params_get_period_size(hw_params, &size, &dir);
+-    if (err < 0) {
+-        fprintf(stderr, "Unable to get period size for playback: %s\n", snd_strerror(err));
+-        return err;
++    if ((revents & (POLLOUT | POLLERR | POLLNVAL | POLLHUP)) == 0) return;
++    while (alsa_s31_sink.running){
++        if (alsa_s31_sink.pending_frames == 0){
++            alsa_s31_sink.callbacks++;
++            /* The upstream sink callback may leave a short tail untouched while
++             * the SBC queue refills; never replay stale samples in that tail. */
++            memset(alsa_s31_sink.period_samples, 0, sizeof(alsa_s31_sink.period_samples));
++            alsa_s31_sink.playback(alsa_s31_sink.period_samples, (uint16_t)alsa_s31_sink.period_frames, NULL);
++            alsa_s31_sink.pending_frames = (unsigned int)alsa_s31_sink.period_frames;
++            alsa_s31_sink.pending_offset = 0;
++        }
++        int16_t *samples = &alsa_s31_sink.period_samples[alsa_s31_sink.pending_offset * alsa_s31_sink.channels];
++        snd_pcm_sframes_t written = snd_pcm_writei(alsa_s31_sink.pcm, samples, alsa_s31_sink.pending_frames);
++        if (written > 0){
++            if ((unsigned int)written < alsa_s31_sink.pending_frames) alsa_s31_sink.partial_writes++;
++            alsa_s31_sink.frames_written += (unsigned long long)written;
++            alsa_s31_sink.pending_offset += (unsigned int)written;
++            alsa_s31_sink.pending_frames -= (unsigned int)written;
++            if (alsa_s31_sink.pending_frames == 0) alsa_s31_sink.periods_written++;
++            continue;
++        }
++        if (written == -EAGAIN || written == -EINTR) break;
++        if (written == -EPIPE || written == -ESTRPIPE){
++            if (written == -EPIPE){
++                alsa_s31_sink.underruns++;
++                printf("ALSA sink: underrun #%llu after %llu frames, pending=%u\n", alsa_s31_sink.underruns, alsa_s31_sink.frames_written, alsa_s31_sink.pending_frames);
++            }
++            int recovered = snd_pcm_recover(alsa_s31_sink.pcm, (int)written, 1);
++            if (recovered < 0){
++                alsa_s31_sink.recover_errors++;
++                alsa_s31_sink.write_errors++;
++                alsa_s31_sink.running = 0;
++                printf("ALSA sink: xrun recovery failed: %s\n", snd_strerror(recovered));
++                break;
++            }
++            alsa_s31_sink.recoveries++;
++            continue;
++        }
++        alsa_s31_sink.write_errors++;
++        printf("ALSA sink: snd_pcm_writei failed: %s (%ld)\n", snd_strerror((int)written), (long)written);
++        alsa_s31_sink.running = 0;
++        break;
+     }
+-    period_size = size;
++}
+ 
+-    err = snd_pcm_hw_params(pcm_handle, hw_params);
+-    if (err < 0) {
+-        fprintf(stderr, "Cannot set hardware parameters: %s\n", snd_strerror(err));
+-        return err;
++static int alsa_s31_sink_init(uint8_t channels, uint32_t samplerate,
++        void (*playback)(int16_t *buffer, uint16_t num_samples, const btstack_audio_context_t *timeinfo)){
++    if (alsa_s31_sink.pcm != NULL) alsa_s31_sink_close();
++    memset(&alsa_s31_sink, 0, sizeof(alsa_s31_sink));
++    if (channels == 0 || channels > ALSA_S31_MAX_CHANNELS) return -EINVAL;
++    int err = alsa_s31_pcm_configure(&alsa_s31_sink.pcm, SND_PCM_STREAM_PLAYBACK, channels, samplerate,
++            &alsa_s31_sink.period_frames, &alsa_s31_sink.buffer_frames);
++    if (err < 0) return err;
++    err = alsa_s31_poll_sources_add(alsa_s31_sink.pcm, &alsa_s31_sink_process, &alsa_s31_sink.pollfds,
++            &alsa_s31_sink.sources, &alsa_s31_sink.poll_count);
++    if (err < 0){
++        snd_pcm_close(alsa_s31_sink.pcm); memset(&alsa_s31_sink, 0, sizeof(alsa_s31_sink)); return err;
++    }
++    alsa_s31_sink.channels = channels;
++    alsa_s31_sink.sample_rate = samplerate;
++    alsa_s31_sink.playback = playback;
++    err = alsa_s31_control_open(&alsa_s31_sink.dac_volume, "DAC Playback Volume");
++    if (err >= 0){
++        /* ES8311 DAC raw 110: headroom for full-scale PCM through the loopback. */
++        err = alsa_s31_control_set(&alsa_s31_sink.dac_volume, 110);
++        if (err < 0){
++            alsa_s31_control_close(&alsa_s31_sink.dac_volume);
++            err = 0;
++        }
+     }
++    printf("ALSA sink: initialized %u Hz %u ch DAC volume raw 110\n", samplerate, channels);
++    return 0;
++}
+ 
+-    snd_pcm_sw_params_alloca(&sw_params);
++static uint32_t alsa_s31_sink_get_samplerate(void){ return alsa_s31_sink.sample_rate; }
+ 
+-    /* get the current sw params */
+-    err = snd_pcm_sw_params_current(pcm_handle, sw_params);
+-    if (err < 0) {
+-        fprintf(stderr, "Unable to determine current swparams for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    /* start the transfer when the buffer is almost full: */
+-    /* (buffer_size / avail_min) * avail_min */
+-    err = snd_pcm_sw_params_set_start_threshold(pcm_handle, sw_params, (buffer_size / period_size) * period_size);
+-    if (err < 0) {
+-        fprintf(stderr, "Unable to set start threshold mode for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    /* allow the transfer when at least period_size samples can be processed */
+-    /* or disable this mechanism when period event is enabled (aka interrupt like style processing) */
+-    err = snd_pcm_sw_params_set_avail_min(pcm_handle, sw_params, period_event ? buffer_size : period_size);
+-    if (err < 0) {
+-        fprintf(stderr, "Unable to set avail min for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
+-    /* enable period events when requested */
+-    if (period_event) {
+-        err = snd_pcm_sw_params_set_period_event(pcm_handle, sw_params, 1);
+-        if (err < 0) {
+-            fprintf(stderr, "Unable to set period event: %s\n", snd_strerror(err));
+-            return err;
+-        }
+-    }
+-    /* write the parameters to the playback device */
+-    err = snd_pcm_sw_params(pcm_handle, sw_params);
+-    if (err < 0) {
+-        fprintf(stderr, "Unable to set sw params for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
++static void alsa_s31_sink_set_volume(uint8_t volume){
++    if (volume > 127) return;
++    /* Keep full-scale PCM headroom on ES8311: 0 = mute, 127 = raw 115. */
++    long raw = volume == 0 ? 0 : 85 + (30L * volume + 63) / 127;
++    if (alsa_s31_control_set(&alsa_s31_sink.dac_volume, raw) >= 0)
++        printf("ALSA sink: AVRCP volume %u -> ES8311 DAC raw %ld\n", volume, raw);
++}
+ 
+-    current_sample_rate = samplerate;
+-    num_channels = channels;
+-    playback_callback = playback;
+-
+-    ufds_count = snd_pcm_poll_descriptors_count (pcm_handle);
+-    if (ufds_count <= 0) {
+-        fprintf(stderr, "Invalid poll descriptors count\n");
+-        return ufds_count;
++static void alsa_s31_sink_start_stream(void){
++    if (alsa_s31_sink.pcm == NULL || alsa_s31_sink.running) return;
++    int err = snd_pcm_prepare(alsa_s31_sink.pcm);
++    if (err < 0){
++        alsa_s31_sink.write_errors++;
++        printf("ALSA sink: prepare failed: %s\n", snd_strerror(err));
++        return;
+     }
++    alsa_s31_sink.pending_frames = 0;
++    alsa_s31_sink.pending_offset = 0;
++    alsa_s31_sink.running = 1;
++    for (int i = 0; i < alsa_s31_sink.poll_count; i++)
++        btstack_run_loop_enable_data_source_callbacks(&alsa_s31_sink.sources[i], DATA_SOURCE_CALLBACK_WRITE);
++    /* Fill the PCM ring before returning to the HCI packet handler.  Otherwise
++     * a burst of decoded SBC frames can overflow the demo's 110-frame ring
++     * before the run loop first services the ALSA poll descriptor. */
++    alsa_s31_sink_process(&alsa_s31_sink.sources[0], DATA_SOURCE_CALLBACK_WRITE);
++    printf("ALSA sink: stream started\n");
++}
+ 
+-    ufds = malloc(sizeof(struct pollfd) * ufds_count);
+-    if (ufds == NULL) {
+-        fprintf(stderr, "No enough memory for pollfd\n");
+-        return -ENOMEM;
+-    }
++static void alsa_s31_sink_stop_stream(void){
++    if (alsa_s31_sink.pcm == NULL) return;
++    if (!alsa_s31_sink.running) return;
++    alsa_s31_sink.running = 0;
++    for (int i = 0; i < alsa_s31_sink.poll_count; i++)
++        btstack_run_loop_disable_data_source_callbacks(&alsa_s31_sink.sources[i], DATA_SOURCE_CALLBACK_WRITE);
++    snd_pcm_drop(alsa_s31_sink.pcm);
++    alsa_s31_sink.pending_frames = 0;
++    alsa_s31_sink.pending_offset = 0;
++    alsa_s31_sink_print_stats("stop");
++}
+ 
+-    btstack_audio_alsa_data_sources = malloc(sizeof(btstack_data_source_t) * ufds_count);
+-    if (ufds == NULL) {
+-        fprintf(stderr, "No enough memory for data sources\n");
+-        return -ENOMEM;
+-    }
++static void alsa_s31_sink_close(void){
++    if (alsa_s31_sink.pcm == NULL) return;
++    if (alsa_s31_sink.running) alsa_s31_sink_stop_stream();
++    alsa_s31_sink_print_stats("close");
++    alsa_s31_poll_sources_remove(&alsa_s31_sink.sources, &alsa_s31_sink.pollfds, &alsa_s31_sink.poll_count);
++    snd_pcm_close(alsa_s31_sink.pcm);
++    alsa_s31_control_close(&alsa_s31_sink.dac_volume);
++    memset(&alsa_s31_sink, 0, sizeof(alsa_s31_sink));
++}
+ 
+-    err = snd_pcm_poll_descriptors(pcm_handle, ufds, ufds_count);
+-    if(err < 0) {
+-        fprintf(stderr, "Unable to obtain poll descriptors for playback: %s\n", snd_strerror(err));
+-        return err;
+-    }
++static const btstack_audio_sink_t btstack_audio_s31_alsa_sink = {
++    .init = alsa_s31_sink_init,
++    .get_samplerate = alsa_s31_sink_get_samplerate,
++    .set_volume = alsa_s31_sink_set_volume,
++    .start_stream = alsa_s31_sink_start_stream,
++    .stop_stream = alsa_s31_sink_stop_stream,
++    .close = alsa_s31_sink_close,
++};
+ 
+-    // poll -> data sources
+-    for(int i=0; i<ufds_count; ++i) {
+-        int flags = 0;
+-        int fd = ufds[i].fd;
+-        short events = ufds[i].events;
+-        ufds[i].revents = 0;
+-        btstack_data_source_t *data_source = &btstack_audio_alsa_data_sources[i];
+-        if( (events & POLLOUT) == POLLOUT ) {
+-            flags |= DATA_SOURCE_CALLBACK_WRITE;
++const btstack_audio_sink_t *btstack_audio_alsa_sink_get_instance(void){ return &btstack_audio_s31_alsa_sink; }
++
++/* -------------------------------------------------------------------------
++ * Capture source.
++ * ------------------------------------------------------------------------- */
++typedef struct {
++    snd_pcm_t *pcm;
++    struct pollfd *pollfds;
++    btstack_data_source_t *sources;
++    int poll_count;
++    snd_pcm_uframes_t period_frames;
++    snd_pcm_uframes_t buffer_frames;
++    unsigned int channels;
++    unsigned int sample_rate;
++    int running;
++    int16_t period_samples[ALSA_S31_PERIOD_FRAMES * ALSA_S31_MAX_CHANNELS];
++    void (*recording)(const int16_t *buffer, uint16_t num_samples, const btstack_audio_context_t *timeinfo);
++    alsa_s31_integer_control_t adc_volume;
++    unsigned long long frames_read;
++    unsigned long long periods_read;
++    unsigned long long callbacks;
++    unsigned long long short_reads;
++    unsigned long long overruns;
++    unsigned long long recoveries;
++    unsigned long long read_errors;
++    unsigned long long recover_errors;
++} alsa_s31_source_state_t;
++
++static alsa_s31_source_state_t alsa_s31_source;
++static void alsa_s31_source_close(void);
++
++static void alsa_s31_source_print_stats(const char *where){
++    printf("ALSA source stats [%s]: frames_read=%llu periods_read=%llu callbacks=%llu short_reads=%llu overruns=%llu recoveries=%llu read_errors=%llu recover_errors=%llu\n",
++            where, alsa_s31_source.frames_read, alsa_s31_source.periods_read, alsa_s31_source.callbacks,
++            alsa_s31_source.short_reads, alsa_s31_source.overruns, alsa_s31_source.recoveries,
++            alsa_s31_source.read_errors, alsa_s31_source.recover_errors);
++}
++
++static void alsa_s31_source_process(struct btstack_data_source *ds, btstack_data_source_callback_type_t callback_type){
++    if (!alsa_s31_source.running || alsa_s31_source.pcm == NULL) return;
++    unsigned short revents = 0;
++    int err = alsa_s31_get_revents(alsa_s31_source.pcm, ds, callback_type, alsa_s31_source.pollfds, alsa_s31_source.poll_count, &revents);
++    if (err < 0){
++        alsa_s31_source.read_errors++;
++        return;
++    }
++    if ((revents & (POLLIN | POLLERR | POLLNVAL | POLLHUP)) == 0) return;
++    while (alsa_s31_source.running){
++        snd_pcm_sframes_t got = snd_pcm_readi(alsa_s31_source.pcm, alsa_s31_source.period_samples, alsa_s31_source.period_frames);
++        if (got > 0){
++            if ((snd_pcm_uframes_t)got < alsa_s31_source.period_frames) alsa_s31_source.short_reads++;
++            alsa_s31_source.frames_read += (unsigned long long)got;
++            alsa_s31_source.periods_read++;
++            alsa_s31_source.callbacks++;
++            alsa_s31_source.recording(alsa_s31_source.period_samples, (uint16_t)got, NULL);
++            continue;
+         }
+-        if( (events & POLLIN) == POLLIN ) {
+-            flags |= DATA_SOURCE_CALLBACK_READ;
++        if (got == -EAGAIN || got == -EINTR) break;
++        if (got == -EPIPE || got == -ESTRPIPE){
++            if (got == -EPIPE) alsa_s31_source.overruns++;
++            int recovered = snd_pcm_recover(alsa_s31_source.pcm, (int)got, 0);
++            if (recovered < 0){
++                alsa_s31_source.recover_errors++;
++                alsa_s31_source.read_errors++;
++                alsa_s31_source.running = 0;
++                printf("ALSA source: overrun recovery failed: %s\n", snd_strerror(recovered));
++                break;
++            }
++            alsa_s31_source.recoveries++;
++            recovered = snd_pcm_start(alsa_s31_source.pcm);
++            if (recovered < 0){
++                alsa_s31_source.recover_errors++;
++                alsa_s31_source.read_errors++;
++                alsa_s31_source.running = 0;
++                printf("ALSA source: restart after recovery failed: %s\n", snd_strerror(recovered));
++                break;
++            }
++            continue;
+         }
+-        btstack_run_loop_set_data_source_fd(data_source, fd);
+-        btstack_run_loop_set_data_source_handler(data_source, &btstack_audio_alsa_handler);
+-        btstack_run_loop_add_data_source(data_source);
+-        btstack_run_loop_enable_data_source_callbacks(data_source, flags);
++        alsa_s31_source.read_errors++;
++        printf("ALSA source: snd_pcm_readi failed: %s (%ld)\n", snd_strerror((int)got), (long)got);
++        alsa_s31_source.running = 0;
++        break;
+     }
++}
+ 
+-    // TODO: remove once pipe error handling / priming is implemented
+-    int16_t samples[48000] = { 0 };
+-    printf("period size: %ld\n", period_size );
+-    snd_pcm_writei( pcm_handle, samples, period_size );
+-
+-    alsa_mixer_init();
++static int alsa_s31_source_init(uint8_t channels, uint32_t samplerate,
++        void (*recording)(const int16_t *buffer, uint16_t num_samples, const btstack_audio_context_t *timeinfo)){
++    if (alsa_s31_source.pcm != NULL) alsa_s31_source_close();
++    memset(&alsa_s31_source, 0, sizeof(alsa_s31_source));
++    if (channels == 0 || channels > ALSA_S31_MAX_CHANNELS) return -EINVAL;
++    int err = alsa_s31_pcm_configure(&alsa_s31_source.pcm, SND_PCM_STREAM_CAPTURE, channels, samplerate,
++            &alsa_s31_source.period_frames, &alsa_s31_source.buffer_frames);
++    if (err < 0) return err;
++    err = alsa_s31_poll_sources_add(alsa_s31_source.pcm, &alsa_s31_source_process, &alsa_s31_source.pollfds,
++            &alsa_s31_source.sources, &alsa_s31_source.poll_count);
++    if (err < 0){
++        snd_pcm_close(alsa_s31_source.pcm); memset(&alsa_s31_source, 0, sizeof(alsa_s31_source)); return err;
++    }
++    alsa_s31_source.channels = channels;
++    alsa_s31_source.sample_rate = samplerate;
++    alsa_s31_source.recording = recording;
++    err = alsa_s31_control_open(&alsa_s31_source.adc_volume, "ADC Capture Volume");
++    if (err >= 0){
++        /* ES8311 ADC TLV: raw 185 = -3 dB. PGA stays at its 0 dB reset value. */
++        err = alsa_s31_control_set(&alsa_s31_source.adc_volume, 185);
++        if (err < 0){
++            alsa_s31_control_close(&alsa_s31_source.adc_volume);
++            err = 0;
++        }
++    }
++    printf("ALSA source: initialized %u Hz %u ch ADC volume raw 185 (-3 dB)\n", samplerate, channels);
+     return 0;
+ }
+ 
+-static uint32_t alsa_get_samplerate(void) {
+-    return current_sample_rate;
+-}
++static uint32_t alsa_s31_source_get_samplerate(void){ return alsa_s31_source.sample_rate; }
+ 
+-static void alsa_set_volume(uint8_t volume) {
+-    int err;
++static void alsa_s31_source_set_gain(uint8_t gain){
++    if (gain > 127) return;
++    long raw = gain == 0 ? 0 : 120 + (80L * gain + 63) / 127;
++    if (alsa_s31_control_set(&alsa_s31_source.adc_volume, raw) >= 0)
++        printf("ALSA source: gain %u -> ES8311 ADC raw %ld\n", gain, raw);
++}
+ 
+-    btstack_assert( volume <= 127 );
+-    if( master_volume == NULL ) {
++static void alsa_s31_source_start_stream(void){
++    if (alsa_s31_source.pcm == NULL || alsa_s31_source.running) return;
++    int err = snd_pcm_prepare(alsa_s31_source.pcm);
++    if (err < 0){
++        alsa_s31_source.read_errors++;
++        printf("ALSA source: prepare failed: %s\n", snd_strerror(err));
+         return;
+     }
+-    err = snd_mixer_selem_set_playback_volume_all(master_volume, volume * volume_max / 127);
+-    if( err < 0 ) {
+-        fprintf(stderr, "Failed to set volume: %s\n", snd_strerror(err));
++    err = snd_pcm_start(alsa_s31_source.pcm);
++    if (err < 0){
++        alsa_s31_source.read_errors++;
++        printf("ALSA source: start failed: %s\n", snd_strerror(err));
+         return;
+     }
++    alsa_s31_source.running = 1;
++    for (int i = 0; i < alsa_s31_source.poll_count; i++)
++        btstack_run_loop_enable_data_source_callbacks(&alsa_s31_source.sources[i], DATA_SOURCE_CALLBACK_READ);
++    printf("ALSA source: stream started\n");
+ }
+ 
+-static void alsa_start_stream(void) {
+-    snd_pcm_start(pcm_handle);
++static void alsa_s31_source_stop_stream(void){
++    if (alsa_s31_source.pcm == NULL) return;
++    if (!alsa_s31_source.running) return;
++    alsa_s31_source.running = 0;
++    for (int i = 0; i < alsa_s31_source.poll_count; i++)
++        btstack_run_loop_disable_data_source_callbacks(&alsa_s31_source.sources[i], DATA_SOURCE_CALLBACK_READ);
++    snd_pcm_drop(alsa_s31_source.pcm);
++    alsa_s31_source_print_stats("stop");
+ }
+ 
+-static void alsa_stop_stream(void) {
+-    snd_pcm_drop(pcm_handle);
++static void alsa_s31_source_close(void){
++    if (alsa_s31_source.pcm == NULL) return;
++    if (alsa_s31_source.running) alsa_s31_source_stop_stream();
++    alsa_s31_source_print_stats("close");
++    alsa_s31_poll_sources_remove(&alsa_s31_source.sources, &alsa_s31_source.pollfds, &alsa_s31_source.poll_count);
++    snd_pcm_close(alsa_s31_source.pcm);
++    alsa_s31_control_close(&alsa_s31_source.adc_volume);
++    memset(&alsa_s31_source, 0, sizeof(alsa_s31_source));
+ }
+ 
+-static void alsa_close(void) {
+-    if( pcm_handle != NULL ) {
+-        snd_pcm_close(pcm_handle);
+-    }
+-    if( mixer_handle != NULL ) {
+-        snd_mixer_close(mixer_handle);
+-    }
+-    if( ufds != NULL ) {
+-        free( ufds );
+-    }
+-    if( btstack_audio_alsa_data_sources != NULL ) {
+-        free( btstack_audio_alsa_data_sources );
+-    }
+-}
+-
+-btstack_audio_sink_t btstack_audio_alsa_sink = {
+-    .init = alsa_init,
+-    .get_samplerate = alsa_get_samplerate,
+-    .set_volume = alsa_set_volume,
+-    .start_stream = alsa_start_stream,
+-    .stop_stream = alsa_stop_stream,
+-    .close = alsa_close,
++static const btstack_audio_source_t btstack_audio_s31_alsa_source = {
++    .init = alsa_s31_source_init,
++    .get_samplerate = alsa_s31_source_get_samplerate,
++    .set_gain = alsa_s31_source_set_gain,
++    .start_stream = alsa_s31_source_start_stream,
++    .stop_stream = alsa_s31_source_stop_stream,
++    .close = alsa_s31_source_close,
+ };
+ 
+-const btstack_audio_sink_t * btstack_audio_alsa_sink_get_instance(void){
+-    return &btstack_audio_alsa_sink;
+-}
+-#endif // HAVE_ALSA
++const btstack_audio_source_t *btstack_audio_alsa_source_get_instance(void){ return &btstack_audio_s31_alsa_source; }
+--- a/src/btstack_audio.h
++++ b/src/btstack_audio.h
+@@ -181,6 +181,7 @@
+ const btstack_audio_source_t * btstack_audio_portaudio_source_get_instance(void);
+ 
+ const btstack_audio_sink_t *   btstack_audio_alsa_sink_get_instance(void);
++const btstack_audio_source_t * btstack_audio_alsa_source_get_instance(void);
+ 
+ const btstack_audio_sink_t *   btstack_audio_embedded_sink_get_instance(void);
+ const btstack_audio_source_t * btstack_audio_embedded_source_get_instance(void);
+--- a/port/linux/main.c
++++ b/port/linux/main.c
+@@ -275,6 +275,7 @@
+     btstack_audio_source_set_instance(btstack_audio_portaudio_source_get_instance());
+ #elif HAVE_ALSA
+     btstack_audio_sink_set_instance(btstack_audio_alsa_sink_get_instance());
++    btstack_audio_source_set_instance(btstack_audio_alsa_source_get_instance());
+ #endif
+ 
+     // inform about BTstack state
+--- a/example/a2dp_source_demo.c
++++ b/example/a2dp_source_demo.c
+@@ -99,8 +99,23 @@
+ typedef enum {
+     STREAM_SINE = 0,
+     STREAM_MOD,
+-    STREAM_PTS_TEST
++    STREAM_PTS_TEST,
++    STREAM_ALSA
+ } stream_data_source_t;
++
++#define CAPTURE_RING_FRAMES 8192
++
++static btstack_ring_buffer_t capture_ring_buffer;
++static uint8_t capture_ring_storage[CAPTURE_RING_FRAMES * NUM_CHANNELS * sizeof(int16_t)];
++static bool capture_stream_active;
++static uint32_t capture_frames_received;
++static uint32_t capture_frames_encoded;
++static uint32_t capture_overrun_events;
++static uint32_t capture_overrun_frames;
++static uint32_t capture_underrun_events;
++static uint32_t capture_underrun_frames;
++static bool capture_timer_started;
++
+     
+ typedef struct {
+     uint16_t a2dp_cid;
+@@ -124,6 +139,8 @@
+     uint8_t volume;
+ } a2dp_media_sending_context_t;
+ 
++static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context);
++
+ static  uint8_t media_sbc_codec_capabilities[] = {
+     (AVDTP_SBC_44100 << 4) | (AVDTP_SBC_48000 << 4) | AVDTP_SBC_STEREO,
+     0xFF,//(AVDTP_SBC_BLOCK_LENGTH_16 << 4) | (AVDTP_SBC_SUBBANDS_8 << 2) | AVDTP_SBC_ALLOCATION_METHOD_LOUDNESS,
+@@ -321,6 +338,17 @@
+ #else
+     data_source = STREAM_SINE;
+ #endif
++    if (btstack_audio_source_get_instance() != NULL){
++        data_source = STREAM_ALSA;
++        printf("A2DP Source: default audio input is ALSA capture\n");
++    }
++
++    // Allow a runtime-selected peer without rebuilding the demo.
++    const char * remote_addr_env = getenv("BTSTACK_REMOTE_ADDR");
++    if (remote_addr_env != NULL && remote_addr_env[0] != 0){
++        device_addr_string = remote_addr_env;
++    }
++    printf("A2DP Source: remote Bluetooth address %s\n", device_addr_string);
+ 
+     // Parse human readable Bluetooth address.
+     sscanf_bd_addr(device_addr_string, device_addr);
+@@ -332,7 +360,53 @@
+ }
+ /* LISTING_END */
+ 
++static void a2dp_source_recording(const int16_t * pcm_buffer, uint16_t num_samples, const btstack_audio_context_t * context){
++    UNUSED(context);
++    uint32_t bytes = (uint32_t)num_samples * NUM_CHANNELS * sizeof(int16_t);
++    capture_frames_received += num_samples;
++    if (bytes > btstack_ring_buffer_bytes_free(&capture_ring_buffer)){
++        capture_overrun_events++;
++        capture_overrun_frames += num_samples;
++        return;
++    }
++    int status = btstack_ring_buffer_write(&capture_ring_buffer, (uint8_t *) pcm_buffer, bytes);
++    if (status != 0){
++        capture_overrun_events++;
++        capture_overrun_frames += num_samples;
++        return;
++    }
++    // Do not start the 10 ms encoder clock until the first real capture period
++    // is queued; starting it earlier would emit startup zeros and underrun.
++    if (capture_stream_active && !capture_timer_started){
++        capture_timer_started = true;
++        a2dp_demo_timer_start(&media_tracker);
++    }
++}
++
++static void a2dp_source_print_capture_stats(void){
++    printf("ALSA capture ring: frames_received=%u frames_encoded=%u ring_overrun_events=%u ring_overrun_frames=%u ring_underrun_events=%u ring_underrun_frames=%u capacity_frames=%u\n",
++        capture_frames_received, capture_frames_encoded, capture_overrun_events, capture_overrun_frames,
++        capture_underrun_events, capture_underrun_frames, CAPTURE_RING_FRAMES);
++}
++
+ static void produce_audio(int16_t * pcm_buffer, int num_samples){
++    if (data_source == STREAM_ALSA){
++        uint32_t requested = (uint32_t)num_samples * NUM_CHANNELS * sizeof(int16_t);
++        uint32_t available = btstack_ring_buffer_bytes_available(&capture_ring_buffer);
++        uint32_t bytes = available < requested ? available : requested;
++        uint32_t bytes_read = 0;
++        if (bytes){
++            btstack_ring_buffer_read(&capture_ring_buffer, (uint8_t *) pcm_buffer, bytes, &bytes_read);
++        }
++        if (bytes_read < requested){
++            memset((uint8_t *) pcm_buffer + bytes_read, 0, requested - bytes_read);
++            uint32_t missing = (requested - bytes_read) / (NUM_CHANNELS * sizeof(int16_t));
++            capture_underrun_events++;
++            capture_underrun_frames += missing;
++        }
++        capture_frames_encoded += bytes_read / (NUM_CHANNELS * sizeof(int16_t));
++        return;
++    }
+     btstack_audio_generator_generate(&audio_generator_state.generator.base, pcm_buffer, num_samples);
+ #ifdef VOLUME_REDUCTION
+     int i;
+@@ -346,15 +420,50 @@
+ #endif
+ }
+ 
++static void a2dp_source_stop_capture(void){
++    if (!capture_stream_active) return;
++    const btstack_audio_source_t * audio_source = btstack_audio_source_get_instance();
++    if (audio_source){
++        audio_source->stop_stream();
++        audio_source->close();
++    }
++    capture_stream_active = false;
++    capture_timer_started = false;
++    a2dp_source_print_capture_stats();
++}
++
+ static void a2dp_source_configure_audio_source(stream_data_source_t type, int sample_rate){
+-    printf("A2DP Source: Configure audio generator: type %s, frequency %u hz\n", type == STREAM_SINE ? "Sine" : "Mod", sample_rate);
+-    // finalize audio generator if active
++    printf("A2DP Source: Configure audio input: type %s, frequency %u hz\n", type == STREAM_ALSA ? "ALSA capture" : (type == STREAM_SINE ? "Sine" : "Mod"), sample_rate);
++    // stop hardware capture or finalize audio generator if active
++    a2dp_source_stop_capture();
+     if (audio_generator_state.initialized) {
+         btstack_audio_generator_finalize(&audio_generator_state.generator.base);
+         audio_generator_state.initialized = false;
+     }
++    btstack_ring_buffer_init(&capture_ring_buffer, capture_ring_storage, sizeof(capture_ring_storage));
++    capture_frames_received = 0;
++    capture_frames_encoded = 0;
++    capture_overrun_events = 0;
++    capture_overrun_frames = 0;
++    capture_underrun_events = 0;
++    capture_underrun_frames = 0;
++    capture_timer_started = false;
+     // initialize
+     switch (type) {
++        case STREAM_ALSA: {
++            const btstack_audio_source_t * audio_source = btstack_audio_source_get_instance();
++            if (!audio_source){
++                printf("A2DP Source: ALSA capture backend unavailable\n");
++                return;
++            }
++            if (audio_source->init(NUM_CHANNELS, (uint32_t) sample_rate, &a2dp_source_recording) != 0){
++                printf("A2DP Source: ALSA capture init failed\n");
++                return;
++            }
++            capture_stream_active = true;
++            audio_source->start_stream();
++            break;
++        }
+         case STREAM_SINE:
+             btstack_audio_generator_sine_init(&audio_generator_state.generator.sine, sample_rate, NUM_CHANNELS, 441);
+             break;
+@@ -368,7 +477,7 @@
+             btstack_unreachable();
+             break;
+     }
+-    audio_generator_state.initialized = true;
++    if (type != STREAM_ALSA) audio_generator_state.initialized = true;
+     media_tracker.sbc_storage_count = 0;
+     media_tracker.samples_ready = 0;
+ }
+@@ -745,13 +854,16 @@
+ 
+             play_info.status = AVRCP_PLAYBACK_STATUS_PLAYING;
+             if (media_tracker.avrcp_cid){
+-                avrcp_target_set_now_playing_info(media_tracker.avrcp_cid, &tracks[data_source], sizeof(tracks)/sizeof(avrcp_track_t));
++                avrcp_target_set_now_playing_info(media_tracker.avrcp_cid, &tracks[data_source == STREAM_ALSA ? 0 : data_source], sizeof(tracks)/sizeof(avrcp_track_t));
+                 avrcp_target_set_playback_status(media_tracker.avrcp_cid, AVRCP_PLAYBACK_STATUS_PLAYING);
+             }
+ 
+             a2dp_source_configure_audio_source(data_source, current_sample_rate);
+ 
+-            a2dp_demo_timer_start(&media_tracker);
++            // ALSA capture starts the encoder clock from the first received period.
++            if (data_source != STREAM_ALSA){
++                a2dp_demo_timer_start(&media_tracker);
++            }
+             printf("A2DP Source: Stream started, a2dp_cid 0x%02x, local_seid 0x%02x\n", cid, local_seid);
+             break;
+ 
+@@ -772,6 +884,7 @@
+             printf("A2DP Source: Stream paused, a2dp_cid 0x%02x, local_seid 0x%02x\n", cid, local_seid);
+             
+             a2dp_demo_timer_stop(&media_tracker);
++            a2dp_source_stop_capture();
+             break;
+ 
+         case A2DP_SUBEVENT_STREAM_RELEASED:
+@@ -790,6 +903,7 @@
+                 avrcp_target_set_playback_status(media_tracker.avrcp_cid, AVRCP_PLAYBACK_STATUS_STOPPED);
+             }
+             a2dp_demo_timer_stop(&media_tracker);
++            a2dp_source_stop_capture();
+             break;
+         case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
+             cid = a2dp_subevent_signaling_connection_released_get_a2dp_cid(packet);
+@@ -942,6 +1056,7 @@
+     printf("D      - delete all link keys\n");
+ 
+     printf("x      - start streaming sine\n");
++    printf("m      - start streaming ALSA capture\n");
+ #ifdef ENABLE_MODPLAYER
+     printf("z      - start streaming '%s'\n", mod_titles[MOD_TITLE_DEFAULT].name);
+ #endif
+@@ -1015,9 +1130,24 @@
+             status = avrcp_controller_set_absolute_volume(media_tracker.avrcp_cid, media_tracker.volume);
+             break;
+         
++        case 'm':
++            if (!btstack_audio_source_get_instance()){
++                printf("ALSA capture backend unavailable\n");
++                break;
++            }
++            if (media_tracker.avrcp_cid){
++                avrcp_target_set_now_playing_info(media_tracker.avrcp_cid, &tracks[0], sizeof(tracks)/sizeof(avrcp_track_t));
++            }
++            printf("%c - Play ALSA capture.\n", cmd);
++            data_source = STREAM_ALSA;
++            a2dp_source_configure_audio_source(data_source, current_sample_rate);
++            if (!media_tracker.stream_opened) break;
++            status = a2dp_source_start_stream(media_tracker.a2dp_cid, media_tracker.local_seid);
++            break;
++
+         case 'x':
+             if (media_tracker.avrcp_cid){
+-                avrcp_target_set_now_playing_info(media_tracker.avrcp_cid, &tracks[data_source], sizeof(tracks)/sizeof(avrcp_track_t));
++                avrcp_target_set_now_playing_info(media_tracker.avrcp_cid, &tracks[data_source == STREAM_ALSA ? 0 : data_source], sizeof(tracks)/sizeof(avrcp_track_t));
+             }
+             printf("%c - Play sine.\n", cmd);
+             data_source = STREAM_SINE;
+@@ -1028,7 +1158,7 @@
+ #ifdef ENABLE_MODPLAYER
+             case 'z':
+             if (media_tracker.avrcp_cid){
+-                avrcp_target_set_now_playing_info(media_tracker.avrcp_cid, &tracks[data_source], sizeof(tracks)/sizeof(avrcp_track_t));
++                avrcp_target_set_now_playing_info(media_tracker.avrcp_cid, &tracks[data_source == STREAM_ALSA ? 0 : data_source], sizeof(tracks)/sizeof(avrcp_track_t));
+             }
+             printf("%c - Play mod.\n", cmd);
+             data_source = STREAM_MOD;
