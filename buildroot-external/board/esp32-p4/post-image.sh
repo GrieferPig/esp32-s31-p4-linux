@@ -4,7 +4,7 @@ set -eu
 images="$1"
 board_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
-for board in generic waveshare-wifi6-dev-kit waveshare-pico; do
+for board in generic waveshare-wifi6-dev-kit waveshare-pico function-ev-board; do
 	out="$images/fit/$board"
 	case "$board" in
 	generic)
