@@ -92,6 +92,7 @@ rm -rf \
 rm -rf \
 	"${target_dir}"/usr/lib/python3.*/lib-dynload/unicodedata*.so \
 	"${target_dir}/usr/bin/a2dp_sink_demo" \
+	"${target_dir}/usr/bin/a2dp_source_demo" \
 	"${target_dir}/usr/bin/hfp_hf_demo" \
 	"${target_dir}/usr/bin/gatt_counter" \
 	"${target_dir}"/usr/lib/python3.*/importlib/metadata \
