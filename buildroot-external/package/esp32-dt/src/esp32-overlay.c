@@ -594,6 +594,51 @@ static int patch_tokens(void *blob, char **save)
 	return 0;
 }
 
+static int overlay_compatible(const void *blob, size_t size)
+{
+	const char *compat, *base_path;
+	char path_buf[PATH_MAX], board[4096];
+	int len;
+	FILE *fp;
+	size_t n;
+
+	if (size < sizeof(struct fdt_header) || fdt_check_header(blob) ||
+	    fdt_totalsize(blob) > size)
+		return 1;
+	compat = fdt_getprop(blob, 0, "compatible", &len);
+	if (!compat || len <= 0)
+		return 1;
+	base_path = esp_overlay_root_path("ESP32_DT_COMPATIBLE",
+					  "/sys/firmware/devicetree/base/compatible",
+					  path_buf, sizeof(path_buf));
+	fp = fopen(base_path, "rb");
+	if (!fp)
+		return 1;
+	n = fread(board, 1, sizeof(board), fp);
+	fclose(fp);
+	if (!n)
+		return 1;
+	for (int i = 0; i < len;) {
+		const char *ov = compat + i;
+		const char *ov_end = memchr(ov, '\0', (size_t)(len - i));
+
+		if (!ov_end)
+			break;
+		for (size_t j = 0; j < n;) {
+			const char *bd = board + j;
+			const char *bd_end = memchr(bd, '\0', n - j);
+
+			if (!bd_end)
+				break;
+			if (!strcmp(ov, bd))
+				return 1;
+			j += (size_t)(bd_end - bd) + 1;
+		}
+		i += (int)(ov_end - ov) + 1;
+	}
+	return 0;
+}
+
 static int prepare_spec_blob(const char *spec, void **blob, size_t *size)
 {
 	char copy[512], *save, *name;
@@ -607,6 +652,11 @@ static int prepare_spec_blob(const char *spec, void **blob, size_t *size)
 	if (!name || !valid_name(name)) { errno = EINVAL; return -1; }
 	if (load_blob(name, blob, size))
 		return -1;
+	if (!overlay_compatible(*blob, *size)) {
+		free(*blob);
+		errno = ENODEV;
+		return -1;
+	}
 	/* Unmodified blobs are validated by the kernel. libfdt patching must
 	 * establish allocation bounds before following header offsets. */
 	if (save && *save && (*size < sizeof(struct fdt_header) ||
@@ -734,8 +784,17 @@ static void list_overlays(void)
 			continue;
 		memcpy(name, base, length - suffix);
 		name[length - suffix] = '\0';
-		if (valid_name(name))
-			puts(name);
+		if (valid_name(name)) {
+			void *blob = NULL;
+			size_t size = 0;
+
+			if (!load_blob(name, &blob, &size)) {
+				int ok = overlay_compatible(blob, size);
+				free(blob);
+				if (ok)
+					puts(name);
+			}
+		}
 	}
 	closedir(dir);
 }

@@ -21,7 +21,7 @@ ESP32_DT_OVERLAY_FILES = $(foreach name,$(LINUX_DTSO_NAMES),$(LINUX_ARCH_PATH)/b
 ifeq ($(BR2_PACKAGE_ESP32_CONFIG),y)
 define ESP32_DT_INSTALL_TARGET_CMDS
 	$(foreach source,$(ESP32_DT_OVERLAY_FILES), \
-		$(INSTALL) -D -m 0644 $(source) $(TARGET_DIR)/usr/lib/esp32-overlays/$(patsubst $(ESP32_DT_OVERLAY_PREFIX)%,%,$(notdir $(source)))$(sep))
+		$(INSTALL) -D -m 0644 $(source) $(TARGET_DIR)/usr/lib/esp32-overlays/$(patsubst esp32p4-%,%,$(patsubst $(ESP32_DT_OVERLAY_PREFIX)%,%,$(notdir $(source))))$(sep))
 endef
 else
 define ESP32_DT_BUILD_CMDS
@@ -36,7 +36,7 @@ define ESP32_DT_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/esp32-dt $(TARGET_DIR)/usr/sbin/esp32-dt
 	$(INSTALL) -D -m 0755 $(@D)/esp32-overlay $(TARGET_DIR)/usr/sbin/esp32-overlay
 	$(foreach source,$(ESP32_DT_OVERLAY_FILES), \
-		$(INSTALL) -D -m 0644 $(source) $(TARGET_DIR)/usr/lib/esp32-overlays/$(patsubst $(ESP32_DT_OVERLAY_PREFIX)%,%,$(notdir $(source)))$(sep))
+		$(INSTALL) -D -m 0644 $(source) $(TARGET_DIR)/usr/lib/esp32-overlays/$(patsubst esp32p4-%,%,$(patsubst $(ESP32_DT_OVERLAY_PREFIX)%,%,$(notdir $(source))))$(sep))
 endef
 endif
 
