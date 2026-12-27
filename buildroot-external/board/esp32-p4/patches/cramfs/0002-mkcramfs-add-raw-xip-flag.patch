@@ -1,0 +1,58 @@
+--- a/mkcramfs.c
++++ b/mkcramfs.c
+@@ -138,6 +138,7 @@
+ static int opt_verbose = 0;
+ static int opt_xip = 0;
+ static int opt_xip_mmu = 0;
++static int opt_raw_xip = 0;
+ static int opt_bswap = 0;
+ static char *opt_image = NULL;
+ static char *opt_name = NULL;
+@@ -183,6 +184,7 @@
+ 		" -s         sort directory entries (old option, ignored)\n"
+ 		" -v         be more verbose\n"
+ 		" -x         use extended block pointers (requires >= 4.15)\n"
++		" -U         store sticky-bit (01000) files uncompressed, contiguous, block-aligned (imply -x)\n"
+ 		" -X         allow XIP of ELF files (imply -x)\n"
+ 		" -z         make explicit holes (requires >= 2.3.39)\n"
+ 		" -D         Use the named FILE as a device table file\n"
+@@ -520,7 +522,7 @@
+ 
+ 			/* block pointers & data expansion allowance + data */
+ 			if (entry->size)
+-				*fslen_ub += (4 + 26 + blksize / 64) * blocks + entry->size + 3 + (opt_xip_mmu ? blksize : 0);
++				*fslen_ub += (4 + 26 + blksize / 64) * blocks + entry->size + 3 + ((opt_xip_mmu || (opt_raw_xip && S_ISREG(st.st_mode) && (st.st_mode & S_ISVTX) && entry->size > blksize)) ? blksize : 0);
+ 		}
+ 
+ 		/* Link it into the list */
+@@ -894,7 +896,9 @@
+ 		if (input > blksize)
+ 			input = blksize;
+ 
+-		if (opt_xip) {
++		if (opt_raw_xip && S_ISREG(entry->mode) && (entry->mode & S_ISVTX)) {
++			do_direct_aligned = (entry->size > blksize) ? blksize : 4;
++		} else if (opt_xip) {
+ 			/*
+ 			 * Find out if the current block contains
+ 			 * (part of) a loadable segment we want to
+@@ -1392,7 +1396,7 @@
+ 		progname = argv[0];
+ 
+ 	/* command line options */
+-	while ((c = getopt(argc, argv, "hEb:e:i:n:psvxXzD:qBL")) != EOF) {
++	while ((c = getopt(argc, argv, "hEb:e:i:n:psvxUXzD:qBL")) != EOF) {
+ 		switch (c) {
+ 		case 'h':
+ 			usage(MKFS_OK);
+@@ -1437,6 +1441,10 @@
+ 		case 'v':
+ 			opt_verbose++;
+ 			break;
++		case 'U':
++			opt_raw_xip = 1;
++			opt_extblkptr = 1;
++			break;
+ 		case 'x':
+ 			opt_extblkptr = 1;
+ 			break;
