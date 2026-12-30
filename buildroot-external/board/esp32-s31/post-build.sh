@@ -133,6 +133,12 @@ if [ -d "${target_dir}/usr/share/zoneinfo" ]; then
 	mv "${tz_keep}" "${target_dir}/usr/share/zoneinfo"
 fi
 
+if [ -f "${target_dir}/etc/init.d/S11modules" ] && \
+   ! grep -qF '/lib/modules/$(uname -r)' "${target_dir}/etc/init.d/S11modules"; then
+	sed -i '/^MODULES_DIR=/a [ -d "/lib/modules/$(uname -r)" ] || exit 0' \
+		"${target_dir}/etc/init.d/S11modules"
+fi
+
 if [ -f "${target_dir}/usr/bin/aplay" ] && [ -f "${target_dir}/usr/bin/arecord" ] && [ ! -L "${target_dir}/usr/bin/arecord" ]; then
 	ln -sf aplay "${target_dir}/usr/bin/arecord"
 fi
