@@ -87,11 +87,19 @@ stop()
 	radio_clear_overlays
 }
 
+reload_regdb()
+{
+	if command -v iw >/dev/null 2>&1 && [ -r /lib/firmware/regulatory.db ]; then
+		iw reg reload >/dev/null 2>&1 || true
+	fi
+}
+
 start()
 {
 	local mode want_wifi want_bt overlay cur_radio cur_wifi cur_bt
 
 	grep -qw 's31.radio_autoload=0' /proc/cmdline && return 0
+	reload_regdb
 	mode="$(read_radio_mode)"
 	if [ "$mode" = off ]; then
 		stop
