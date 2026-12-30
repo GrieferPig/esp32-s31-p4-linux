@@ -7,8 +7,16 @@
 
 /*
  * Userspace Q1.31 math SDK replacing the removed /dev/esp32s31-cordic
- * kernel miscdevice. Uses hardware RV32F/libm directly with zero syscall
- * overhead while preserving the exact Q1.31 input/output conventions.
+ * kernel miscdevice.
+ *
+ * On ESP32-S31, when cordic@2039b000 is bound via uio_pdrv_genirq (with
+ * ESP32S31_CLK_CORDIC enabled by the clock tree as CLK_IS_CRITICAL), this
+ * library mmaps the CORDIC register aperture directly in userspace and
+ * serializes multi-process access with flock().
+ *
+ * When no hardware CORDIC UIO device is present (e.g. ESP32-P4, which has
+ * no CORDIC block), it falls back to single-precision float math executed
+ * on the hardware RV32F FPU.
  */
 enum esp32_cordic_func {
 	ESP32_CORDIC_COS   = 0,
@@ -28,5 +36,6 @@ struct esp32_cordic_op {
 
 int esp32_cordic_calc(struct esp32_cordic_op *op);
 int esp32_cordic_batch(struct esp32_cordic_op *ops, size_t count);
+const char *esp32_cordic_backend(void);
 
 #endif /* ESP32_CORDIC_SDK_H */
