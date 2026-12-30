@@ -14,7 +14,7 @@ endef
 LINUX_CFLAGS += -march=rv32imafbc_zicsr_zifencei_zaamo_zalrsc_zba_zbb_zbc_zbs -mabi=ilp32f -mtune=esp-base
 LINUX_MAKE_FLAGS += S31_RADIO_IMPORTS=$(LINUX_DIR)/s31-firmware/esp32s31-radio-imports.S LOCALVERSION=
 # LZ4 explicitly selects -O3 upstream; retain the measured flash-size policy.
-S31_SIZE_OBJECTS = skbuff gro tcp tcp_input util rx aead_api wpa tx status sta_info esp32s31-radio-wifi lz4_compress lz4hc_compress lz4_decompress traps dev irq-esp32s31-smp select esp32s31-radio-rtos
+S31_SIZE_OBJECTS = skbuff gro tcp tcp_input util rx aead_api wpa tx status sta_info esp32s31-radio-wifi lz4_compress lz4hc_compress lz4_decompress traps dev irq-esp-smp-s31 select esp32s31-radio-rtos
 LINUX_MAKE_FLAGS += $(foreach obj,$(S31_SIZE_OBJECTS),CFLAGS_$(obj).o=-Os)
 # Use native modules_install stripping, including debug builds of userspace.
 LINUX_MAKE_FLAGS += INSTALL_MOD_STRIP=--strip-debug
