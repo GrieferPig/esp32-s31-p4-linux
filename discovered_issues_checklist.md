@@ -2,23 +2,21 @@
 
 **Updated:** 2026-12-30  
 **Current Local Repo State (clean, unpushed):**
-- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `2f61c815777b` (`8ebcaab9be42` DSI unbind + `268d7d62ee1e` `dw_mmc` dual-slot + `2f61c815777b` CSI start order; `4db5a411137d`..`5c7569b59cde` underneath; experimental `p4-4k-pages` branch removed totally)
-  - Modified upstream `.c` driver files under `drivers/` vs `v6.18`: **3** (`drivers/usb/dwc2/params.c`, `+43` lines; `drivers/gpu/drm/panel/panel-ilitek-ili9881c.c`, `+266/-9` lines restoring Pi OS `raspberrypi,dsi-5inch`; `drivers/mmc/host/dw_mmc.c`, `+214/-88` lines — explicitly approved dual-slot + `SDIO_EDGE_IRQ` subset). Plus `drivers/mmc/host/dw_mmc.h` (`+15/-1`) and `#ifndef` `-Wunused-function` guards in `mm/page_alloc.c` and `mm/shmem.c`.
-- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `409d0f0` (`linux-esp32-s31` pinned to `2f61c815777b`, `opensbi-esp32-s31` pinned to `909f54c`)
+- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `330b7cc47247` (`95ceb1ed28ee` DSI IRQ level type + `330b7cc47247` AHB-GDMA `DMA_MEMSET` & ch2 reserve; experimental `p4-4k-pages` branch removed totally)
+  - Modified upstream `.c` driver files under `drivers/` vs `v6.18`: **3** (`drivers/usb/dwc2/params.c`, `drivers/gpu/drm/panel/panel-ilitek-ili9881c.c`, `drivers/mmc/host/dw_mmc.c` — explicitly approved dual-slot + `SDIO_EDGE_IRQ` subset). Plus `drivers/mmc/host/dw_mmc.h` and `#ifndef` `-Wunused-function` guards in `mm/page_alloc.c` and `mm/shmem.c`.
+- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `0c04a2a` (`linux-esp32-s31` pinned to `330b7cc47247`, `opensbi-esp32-s31` pinned to `909f54c`)
 - `~/esp32-s31-linux`: `main` (checklist updated below)
 
 **Hardware Status:**
-- `COM9`: `Waveshare ESP32-P4-WIFI6-DEV-KIT` (`ESP32-P4` rev v1.3, 5" Raspberry Pi Touch Display 2, OV5647 CSI, MAC `e8:f6:0a:e0:f3:76`) — **Connected & live-verified with 64 KiB `#28 SMP`** (`p4-r20`: `fb0` `720x1280` RGB565 `connected enabled`, clean sysfs unbind/rebind, `panel_mcu` `0x89`, backlight `16/31`, `Goodix-TS ID 911 v1060`, `ov5647` `100/100` consecutive runs @ `#27` + `100/100` post-DSI-rebind @ `#28` = `200/200` / `2,000` frames with `0` failures, `mmc0` 40 MHz high-speed SD card `max_segments=64` cold 4 MiB `dd` in `0.29s` = `~13.8 MiB/s`, `mmc1` onboard ESP32-C6 SDIO `0092:6666`/`0092:7777`, `Slab: 4,096 kB`, `MemAvailable: 19,648 kB` w/ `fb0`, `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, `mtd2`: `0.20s`); SPL, U-Boot, `/persist` preserved.
-- `COM7`: `ESP32-S31-Function-CoreBoard-1` (`ESP32-S31NRV16`, MAC `30:ed:a0:f3:d4:ac`) — **Currently unplugged**; `dw_mmc.o`, `dw_mmc-espressif.o`, `mm/page_alloc.o`, and `mm/shmem.o` compile-verified cleanly on `k-s31-final` (`-j1`, 0 warnings).
+- `COM9`: `Waveshare ESP32-P4-WIFI6-DEV-KIT` (`ESP32-P4` rev v1.3, 5" Raspberry Pi Touch Display 2, OV5647 CSI, MAC `e8:f6:0a:e0:f3:76`) — **Connected & live-verified with 64 KiB `#30 SMP`** (`p4-r22`: `fb0` `720x1280` RGB565 `connected enabled`, clean sysfs unbind/rebind, `P4-CLIC 24 Level`, `async GDMA zero-page pool active (chan=dma2chan0 target=8)` with `zero_pool_dma_ok=879`/`dma_err=0`/`hits=876`/`misses=16`, `ZERO_CHECK_OK 32`, ALSA card `0 [ES8311]`, `Goodix-TS ID 911 v1060`, concurrent `mmcblk0 dd` + `100/100` CSI capture = `400/400` post-`2f61c815777b`, `mmc0` 40 MHz SD `max_segments=64` cold 4 MiB `dd` in `0.29s` ≈ `13.8 MiB/s`, `mmc1` ESP32-C6 SDIO `0092:6666`/`0092:7777`, `Slab: 4,096 kB`, `MemAvailable: 17,472 kB` w/ `fb0` + ALSA + zero pool, `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, `mtd2`: `0.20s`, `python3 -c "pass"`: `1.09s`, `sum(i*i)`: `1.25s`); SPL, U-Boot, `/persist` preserved.
+- `COM7`: `ESP32-S31-Function-CoreBoard-1` (`ESP32-S31NRV16`, MAC `30:ed:a0:f3:d4:ac`) — **Currently unplugged**; `espressif-gdma-ahb.o`, `dw_mmc.o`, `dw_mmc-espressif.o`, `mm/page_alloc.o`, and `mm/shmem.o` compile-verified cleanly on `k-s31-final` (`-j1`, 0 warnings).
 - `COM24`: `Waveshare ESP32-S31-Zero` (`ESP32-S31NRV32`, MAC `1c:29:04:d7:ee:dc`) — **Currently unplugged**; `xipImage` + `esp32s31-waveshare-zero.dtb` staged.
 
 ---
 
 ## 1. Open Gaps Requiring Upstream / Bootloader / Driver / Hardware Action
 
-- [ ] **[LOW | P4 | `esp32p4-mmu`]** `no DMA_MEMSET channel for async zero-page pool` — all 3 `axi_dma` channel pairs are claimed by `sha` (pair 0), `aes` (pair 1), and `cam` (pair 2); MMU falls back cleanly to CPU zero-page.
-- [ ] **[LOW | P4 | cosmetic]** `/proc/interrupts` shows `P4-CLIC 24 Edge` because `dsi_map_irq()` doesn't call `irq_set_irq_type()`, while `irq-esp-clic-p4.c` configures the slot as `IRQ_TYPE_LEVEL_HIGH`.
-- [ ] **[MONITOR | P4 | single `sh[90]` SIGSEGV on `#25 SMP`]** Observed once immediately after `FAIL 23` (`TIMEOUT 1`) on `p4-r17` (`epc=0x00200020, ra=0x00200020, t1="/cam", cause=1`). Did not recur across `280` subsequent CSI runs (`80` on `#26`, `100` on `#27`, `100` on `#28`). Re-open if ever observed again.
+- [ ] **[MONITOR | P4 | single `sh[90]` SIGSEGV on `#25 SMP`]** Observed once immediately after `FAIL 23` (`TIMEOUT 1`) on `p4-r17` (`epc=0x00200020, ra=0x00200020, t1="/cam", cause=1`). Did not recur across `480` subsequent CSI runs (`80` on `#26`, `100` on `#27`, `100` on `#28`, `100` on `#29`, `100` on `#30`, including concurrent `mmcblk0 dd`). The preceding `TIMEOUT 1` stall itself was fixed in `2f61c815777b`; re-open if ever observed again.
 
 ---
 
@@ -34,7 +32,7 @@
 ## 3. Remaining Static Analysis & Untested Coverage
 
 - [ ] **[PENDING | HW] Live boot verification of S31 (`COM7` / `COM24`) with `2f61c815777b`** — S31 boards are currently unplugged (`dw_mmc.o`, `dw_mmc-espressif.o`, `mm/page_alloc.o`, and `mm/shmem.o` compile-verified 0 warnings with `-j1`).
-- [ ] **[PRE-EXISTING | STYLE] `checkpatch.pl` branch warnings** — 0 errors, 147 minor pre-existing warnings; `4db5a411137d`, `80a45b23b1f6`, `b74b3186f458`, `fb0b2fba35bc`, `8ebcaab9be42`, `268d7d62ee1e`, and `2f61c815777b` each have `0 errors, 0 warnings`, and P4 64K / S31 `mm/` + `dw_mmc` compile with **0 warnings**. `ae12399daabb` adds 2 undocumented-compatible warnings for `"raspberrypi,dsi-5inch"`.
+- [ ] **[PRE-EXISTING | STYLE] `checkpatch.pl` branch warnings** — 0 errors, 147 minor pre-existing warnings; `4db5a411137d`..`330b7cc47247` (excluding `ae12399daabb`) each have `0 errors, 0 warnings`, and P4 64K / S31 `mm/`, `dw_mmc`, and `espressif-gdma-ahb.o` compile with **0 warnings**. `ae12399daabb` adds 2 undocumented-compatible warnings for `"raspberrypi,dsi-5inch"`.
 - [ ] **[DEFERRED | SCOPE] Phase 4 (`arch/riscv/mm/` P4 MMU, `sched` hooks, radio `.inc` OSI shim)** — explicitly excluded from the upstreaming refactor scope.
 - [ ] **[NOT TESTED] Full 120+-commit incremental bisect build sweep** (skipped earlier under `-j1` wall-clock budget).
 - [ ] **[BLOCKED | HW] S31 Analog/ETM/PARLIO/SPI/UART/SDMMC overlays, Ethernet/USB/display traffic; P4 SDIO Wi-Fi module, Ethernet cable (NO-CARRIER), LP ELF**.
@@ -42,6 +40,10 @@
 ---
 
 ## 4. Fixed, Root-Caused & Verified
+
+### Round 19 — `P4-CLIC 24 Level` & AHB-GDMA `DMA_MEMSET` Zero-Page Pool (`95ceb1ed28ee`..`330b7cc47247` / `0c04a2a`, live on `COM9` `#29–#30 SMP`)
+- [x] **[PASS | `P4-CLIC 24 Edge` cosmetic label (`95ceb1ed28ee`)]** Called `irq_set_irq_type(irq, IRQ_TYPE_LEVEL_HIGH)` after `irq_create_mapping()` in `dsi_map_irq()`. `/proc/interrupts` now accurately reports `P4-CLIC 24 Level 500a0000.display-controller, espressif-csi`.
+- [x] **[PASS | `esp32p4-mmu` async `DMA_MEMSET` zero-page pool (`330b7cc47247`)]** Added `esp32s31_ahb_prep_memset()` (`1024 B` pattern buffer, `2,000 B` of the `SZ_4K` coherent SRAM pool per 64 KiB fill), advertised `DMA_MEMSET` on `dma_dev` (cleared on `slave_dev`), and bumped `esp32p4_ahb_layout.memcpy_first` from `1` to `2` after `#29 SMP` caught `zero_pool` claiming `I2S0` TX's channel 1 (`Missing dma channel for stream: 0`). Verified live on `#30 SMP`: `async GDMA zero-page pool active (chan=dma2chan0 target=8)` (IRQ `58`), `zero_pool_hits=876`, `zero_pool_misses=16`, `zero_pool_dma_ok=879`, `zero_pool_dma_err=0`, `ZERO_CHECK_OK 32` (2 MiB verified zero), ALSA card `0 [ES8311]` probes cleanly, concurrent `mmcblk0 dd` + `100/100` CSI capture passes (`0` failures, `0` warnings). Note: `python3 -c "pass"` measured `1.09s` (`sum(i*i)`: `1.25s`) with `fb0` + ALSA + zero pool active (vs `#22`'s `0.94s`/`1.32s` w/o `fb0`). Both P4 and S31 `espressif-gdma-ahb.o` compile with `0` warnings (`-j1`); `checkpatch.pl` `0 errors, 0 warnings`.
 
 ### Round 18 — DSI Unbind Fix, `dw_mmc` Dual-Slot & SDIO, and CSI `TIMEOUT 1` Root-Cause Fix (`8ebcaab9be42`..`2f61c815777b`, live on `COM9` `#26–#28 SMP`)
 - [x] **[PASS | `esp32p4-dsi-drm` sysfs unbind/rebind panic (`8ebcaab9be42`)]** Unregistered `dsi->device` (with `get_device`/`put_device`) before `mipi_dsi_host_unregister()` in `esp32p4_dsi_unregister_host()`, and called it from `p4_remove()` after `drm_dev_unplug()` + `drm_atomic_helper_shutdown()`, preventing double `mipi_dsi_detach()` (`WARN_ON(!dsi->attached)`). Verified live on `#26`/`#28 SMP`: unbind removes `/dev/fb0` cleanly with zero `BUG`/`WARN`, and re-bind restores `720x1280` RGB565 `/dev/fb0` and `/dev/video4`.
