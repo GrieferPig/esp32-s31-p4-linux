@@ -25,7 +25,7 @@ if [ -f "$target_dir/etc/inittab" ] && ! grep -qxF "$usb_getty" "$target_dir/etc
 	printf '%s\n' "$usb_getty" >> "$target_dir/etc/inittab"
 fi
 
-if grep -Eq '^CONFIG_FB_ESP32S31_(I80|RGB)=y$' "$S31_KERNEL_CONFIG"; then
+if grep -Eq '^CONFIG_DRM_FBDEV_EMULATION=y$' "$S31_KERNEL_CONFIG" && grep -Eq '^CONFIG_DRM_(ESP32S31_I80|ESPRESSIF_RGB)=[ym]$' "$S31_KERNEL_CONFIG"; then
 	lcd_getty='tty1::respawn:/sbin/getty 38400 tty1 linux'
 	if ! grep -qxF "$lcd_getty" "$target_dir/etc/inittab"; then
 		printf '%s\n' "$lcd_getty" >> "$target_dir/etc/inittab"

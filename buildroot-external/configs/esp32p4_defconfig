@@ -25,7 +25,7 @@ BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_ESP32_S31_PATH)/board/esp32-p4/post
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_GIT=y
 BR2_LINUX_KERNEL_CUSTOM_REPO_URL="https://github.com/GrieferPig/linux-esp32-s31.git"
-BR2_LINUX_KERNEL_CUSTOM_REPO_VERSION="6bbb4b76b866488e3b2ddb89a50ba9f5e2ae9024"
+BR2_LINUX_KERNEL_CUSTOM_REPO_VERSION="a110a1e85884913f765cd24a54648671cbbe1aab"
 BR2_LINUX_KERNEL_DEFCONFIG="esp32p4"
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_ESP32_S31_PATH)/board/esp32-p4/linux-media.config"
 BR2_LINUX_KERNEL_IMAGE_TARGET_CUSTOM=y
@@ -69,4 +69,4 @@ BR2_PACKAGE_PYTHON3_ZLIB=y
 BR2_PACKAGE_PYTHON3_UNICODEDATA=y
 # BR2_PACKAGE_ESP_SIMD is not set
 BR2_PACKAGE_P4_FIRMWARE=y
-BR2_LINUX_KERNEL_INTREE_DTSO_NAMES="espressif/esp32p4-overlay-framebuffer espressif/esp32p4-overlay-gpspi2 espressif/esp32p4-overlay-gpspi3 espressif/esp32p4-overlay-i2c0 espressif/esp32p4-overlay-i2s1 espressif/esp32p4-overlay-i2s2 espressif/esp32p4-overlay-lp-i2c espressif/esp32p4-overlay-lp-spi espressif/esp32p4-overlay-lp-uart espressif/esp32p4-overlay-parlio espressif/esp32p4-overlay-timers espressif/esp32p4-overlay-twai0 espressif/esp32p4-overlay-twai1 espressif/esp32p4-overlay-twai2 espressif/esp32p4-overlay-uart1 espressif/esp32p4-overlay-uart2 espressif/esp32p4-overlay-uart3 espressif/esp32p4-overlay-uart4 espressif/esp32p4-overlay-watchdogs espressif/esp32p4-pico-dsi-td2 espressif/esp32p4-pico-csi-ov5647 espressif/esp32p4-devkit-csi-ov5647 espressif/esp32p4-devkit-dsi-kms"
+BR2_LINUX_KERNEL_INTREE_DTSO_NAMES="espressif/esp32p4-overlay-framebuffer espressif/esp32p4-overlay-gpspi2 espressif/esp32p4-overlay-gpspi3 espressif/esp32p4-overlay-i2c0 espressif/esp32p4-overlay-i2s1 espressif/esp32p4-overlay-i2s2 espressif/esp32p4-overlay-parlio espressif/esp32p4-overlay-timers espressif/esp32p4-overlay-twai0 espressif/esp32p4-overlay-twai1 espressif/esp32p4-overlay-twai2 espressif/esp32p4-overlay-uart1 espressif/esp32p4-overlay-uart2 espressif/esp32p4-overlay-uart3 espressif/esp32p4-overlay-uart4 espressif/esp32p4-overlay-watchdogs espressif/esp32p4-pico-dsi-td2 espressif/esp32p4-pico-csi-ov5647 espressif/esp32p4-devkit-csi-ov5647 espressif/esp32p4-devkit-dsi-kms"

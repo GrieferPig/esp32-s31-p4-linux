@@ -29,10 +29,10 @@ def kernel_features(config):
         "USB_DWC2_DUAL_ROLE", "USB_DWC2_PERIPHERAL")
     features = {
         "uart": all_on("SERIAL_ESP32"),
-        "uart_dma": all_on("SERIAL_ESP32", "SERIAL_ESP32_UHCI", "ESP32S31_AHB_GDMA"),
-        "i2c": all_on("I2C", "I2C_ESP32S31"),
-        "spi": all_on("SPI", "SPI_ESP32S31"),
-        "spi_target": all_on("SPI", "SPI_ESP32S31", "SPI_SLAVE"),
+        "uart_dma": all_on("SERIAL_ESP32", "SERIAL_ESP32_UHCI", "ESPRESSIF_GDMA_AHB"),
+        "i2c": all_on("I2C", "I2C_ESPRESSIF"),
+        "spi": all_on("SPI", "SPI_ESPRESSIF"),
+        "spi_target": all_on("SPI", "SPI_ESPRESSIF", "SPI_SLAVE"),
         "mmc": all_on("MMC", "MMC_DW", "MMC_DW_PLTFM"),
         "sound": all_on("SND", "SND_SOC", "SND_SOC_ESP32S31_I2S"),
         "usb_gadget": gadget,
@@ -47,12 +47,12 @@ def kernel_features(config):
     }
     for key, parent, symbol in [
             ("adc", "IIO", "ESP32S31_ADC"), ("dac", "IIO", "ESP32S31_DAC"),
-            ("touch", "IIO", "ESP32S31_TOUCH"), ("comparator", "IIO", "ESP32S31_COMPARATOR"),
+            ("touch", "IIO", "ESPRESSIF_TOUCH"), ("comparator", "IIO", "ESP32S31_COMPARATOR"),
             ("ledc", "PWM", "PWM_ESP32S31_LEDC"), ("mcpwm", "PWM", "PWM_ESP32S31_MCPWM"),
             ("sdm", "PWM", "PWM_ESP32S31_SDM")]:
         features[key] = all_on(parent, symbol)
     features.update({
-        "ahb_gdma": all_on("ESP32S31_AHB_GDMA"),
+        "ahb_gdma": all_on("ESPRESSIF_GDMA_AHB"),
         "system_timers": all_on("ESP32S31_SYSTEM_TIMERS"),
         "gptimer": all_on("ESP32S31_GPTIMER"),
     })
