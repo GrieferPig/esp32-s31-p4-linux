@@ -3,9 +3,6 @@ include $(sort $(wildcard $(BR2_EXTERNAL_ESP32_S31_PATH)/package/*/*.mk))
 
 ifeq ($(BR2_PACKAGE_P4_FIRMWARE),y)
 LINUX_MAKE_FLAGS += INSTALL_MOD_STRIP=1
-# Kbuild adds this include path for O= builds. Use the driver's existing
-# kernel stdint shim when Buildroot builds inside the Linux source tree.
-LINUX_MAKE_FLAGS += CFLAGS_esp32p4-dsi.o=-I$(LINUX_DIR)/drivers/video/fbdev
 endif
 
 # Keep GCC's static-PIE startup files for the P4 root filesystem.
