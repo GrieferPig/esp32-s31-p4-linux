@@ -12,7 +12,10 @@
  * On ESP32-S31, when cordic@2039b000 is bound via uio_pdrv_genirq (with
  * ESP32S31_CLK_CORDIC enabled by the clock tree as CLK_IS_CRITICAL), this
  * library mmaps the CORDIC register aperture directly in userspace and
- * serializes multi-process access with flock().
+ * serializes multi-process access with a process-shared robust pthread
+ * mutex in /tmp/.esp32_cordic.shm (falling back to software if the
+ * shared lock cannot be initialized so all hardware callers use one
+ * locking protocol).
  *
  * When no hardware CORDIC UIO device is present (e.g. ESP32-P4, which has
  * no CORDIC block), it falls back to single-precision float math executed
