@@ -2,24 +2,23 @@
 
 **Updated:** 2026-12-30  
 **Current Local Repo State (clean, unpushed):**
-- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `5c7569b59cde` (`4db5a411137d`..`ae12399daabb` + ESP-IDF CSI HAL fix; experimental `p4-4k-pages` branch removed totally)
-  - Modified upstream `.c` driver files under `drivers/` vs `v6.18`: **2** (`drivers/usb/dwc2/params.c`, `+43` lines; `drivers/gpu/drm/panel/panel-ilitek-ili9881c.c`, `+266/-9` lines restoring Pi OS `raspberrypi,dsi-5inch`). Plus `#ifndef` `-Wunused-function` guards in `mm/page_alloc.c` and `mm/shmem.c`.
-- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `3768a73` (`linux-esp32-s31` pinned to `5c7569b59cde`, `opensbi-esp32-s31` pinned to `909f54c`)
+- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `2f61c815777b` (`8ebcaab9be42` DSI unbind + `268d7d62ee1e` `dw_mmc` dual-slot + `2f61c815777b` CSI start order; `4db5a411137d`..`5c7569b59cde` underneath; experimental `p4-4k-pages` branch removed totally)
+  - Modified upstream `.c` driver files under `drivers/` vs `v6.18`: **3** (`drivers/usb/dwc2/params.c`, `+43` lines; `drivers/gpu/drm/panel/panel-ilitek-ili9881c.c`, `+266/-9` lines restoring Pi OS `raspberrypi,dsi-5inch`; `drivers/mmc/host/dw_mmc.c`, `+214/-88` lines — explicitly approved dual-slot + `SDIO_EDGE_IRQ` subset). Plus `drivers/mmc/host/dw_mmc.h` (`+15/-1`) and `#ifndef` `-Wunused-function` guards in `mm/page_alloc.c` and `mm/shmem.c`.
+- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `409d0f0` (`linux-esp32-s31` pinned to `2f61c815777b`, `opensbi-esp32-s31` pinned to `909f54c`)
 - `~/esp32-s31-linux`: `main` (checklist updated below)
 
 **Hardware Status:**
-- `COM9`: `Waveshare ESP32-P4-WIFI6-DEV-KIT` (`ESP32-P4` rev v1.3, 5" Raspberry Pi Touch Display 2, OV5647 CSI, MAC `e8:f6:0a:e0:f3:76`) — **Connected & live-verified with 64 KiB `#25 SMP`** (`p4-r17`: `fb0` `720x1280` RGB565 `connected enabled`, `panel_mcu` `0x89`, backlight `16/31`, `Goodix-TS ID 911 v1060`, `ov5647` `10/10` runs @ `50.2–51.4 fps`, `Slab: 4,096 kB`, `MemAvailable: 17,920–18,624 kB` w/ `fb0` / `21,568–21,888 kB` w/o `fb0`, `kmalloc-64k: 3`, `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, `mmcblk2`: `1.79s`, `mtd2`: `0.20s`); SPL, U-Boot, `/persist` preserved.
-- `COM7`: `ESP32-S31-Function-CoreBoard-1` (`ESP32-S31NRV16`, MAC `30:ed:a0:f3:d4:ac`) — **Currently unplugged**; `mm/page_alloc.o` & `mm/shmem.o` compile-verified cleanly on `k-s31-final` (`-j1`).
+- `COM9`: `Waveshare ESP32-P4-WIFI6-DEV-KIT` (`ESP32-P4` rev v1.3, 5" Raspberry Pi Touch Display 2, OV5647 CSI, MAC `e8:f6:0a:e0:f3:76`) — **Connected & live-verified with 64 KiB `#28 SMP`** (`p4-r20`: `fb0` `720x1280` RGB565 `connected enabled`, clean sysfs unbind/rebind, `panel_mcu` `0x89`, backlight `16/31`, `Goodix-TS ID 911 v1060`, `ov5647` `100/100` consecutive runs @ `#27` + `100/100` post-DSI-rebind @ `#28` = `200/200` / `2,000` frames with `0` failures, `mmc0` 40 MHz high-speed SD card `max_segments=64` cold 4 MiB `dd` in `0.29s` = `~13.8 MiB/s`, `mmc1` onboard ESP32-C6 SDIO `0092:6666`/`0092:7777`, `Slab: 4,096 kB`, `MemAvailable: 19,648 kB` w/ `fb0`, `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, `mtd2`: `0.20s`); SPL, U-Boot, `/persist` preserved.
+- `COM7`: `ESP32-S31-Function-CoreBoard-1` (`ESP32-S31NRV16`, MAC `30:ed:a0:f3:d4:ac`) — **Currently unplugged**; `dw_mmc.o`, `dw_mmc-espressif.o`, `mm/page_alloc.o`, and `mm/shmem.o` compile-verified cleanly on `k-s31-final` (`-j1`, 0 warnings).
 - `COM24`: `Waveshare ESP32-S31-Zero` (`ESP32-S31NRV32`, MAC `1c:29:04:d7:ee:dc`) — **Currently unplugged**; `xipImage` + `esp32s31-waveshare-zero.dtb` staged.
 
 ---
 
 ## 1. Open Gaps Requiring Upstream / Bootloader / Driver / Hardware Action
 
-- [ ] **[HIGH | P4 | `dw_mmc` slot 1]** ESP32-C6 SDIO (`mmc1`) does not probe on the shared dual-slot controller because unmodified upstream `drivers/mmc/host/dw_mmc.c` only registers one `mmc_host` per platform device. Slot 0 (`mmcblk2`, SD card) works cleanly in IDMAC DMA mode (`max_segments=64`, `2.23 MB/s`).
-- [ ] **[MEDIUM | P4 | `esp32p4-csi` intermittent frame-1 `TIMEOUT 1`]** Repeat-open LP-11 blocking is fixed for both `fb0` off (`80a45b23b1f6`) and `fb0` on (`5c7569b59cde`, `10/10` consecutive runs @ `50.2–51.4 fps` on `#25 SMP`). An intermittent `~10–15%` frame-1 `TIMEOUT 1` (`dt=2.058–2.059s`, `RC=2`) was still observed earlier (e.g. `R7` on `#24 SMP`, `RUN_1`/`RUN_5` on `#22`). Note `/proc/interrupts` shows `P4-CLIC 24 Edge` cosmetically because `dsi_map_irq()` doesn't call `irq_set_irq_type()`, while `irq-esp-clic-p4.c` configures the slot as `IRQ_TYPE_LEVEL_HIGH`.
-- [ ] **[LOW | P4 | `esp32p4-dsi-drm` sysfs unbind panic]** Writing `500a0000.display-controller` to `/sys/bus/platform/drivers/esp32p4-dsi-drm/unbind` triggers `Kernel BUG [#1]` (`cause: 00000003`) in `mipi_dsi_detach()` via `ili9881c_dsi_remove()`.
 - [ ] **[LOW | P4 | `esp32p4-mmu`]** `no DMA_MEMSET channel for async zero-page pool` — all 3 `axi_dma` channel pairs are claimed by `sha` (pair 0), `aes` (pair 1), and `cam` (pair 2); MMU falls back cleanly to CPU zero-page.
+- [ ] **[LOW | P4 | cosmetic]** `/proc/interrupts` shows `P4-CLIC 24 Edge` because `dsi_map_irq()` doesn't call `irq_set_irq_type()`, while `irq-esp-clic-p4.c` configures the slot as `IRQ_TYPE_LEVEL_HIGH`.
+- [ ] **[MONITOR | P4 | single `sh[90]` SIGSEGV on `#25 SMP`]** Observed once immediately after `FAIL 23` (`TIMEOUT 1`) on `p4-r17` (`epc=0x00200020, ra=0x00200020, t1="/cam", cause=1`). Did not recur across `280` subsequent CSI runs (`80` on `#26`, `100` on `#27`, `100` on `#28`). Re-open if ever observed again.
 
 ---
 
@@ -34,8 +33,8 @@
 
 ## 3. Remaining Static Analysis & Untested Coverage
 
-- [ ] **[PENDING | HW] Live boot verification of S31 (`COM7` / `COM24`) with `ae12399daabb`** — S31 boards are currently unplugged (`mm/page_alloc.o` and `mm/shmem.o` compile-verified 0 warnings with `-j1`).
-- [ ] **[PRE-EXISTING | STYLE] `checkpatch.pl` branch warnings** — 0 errors, 147 minor pre-existing warnings; `4db5a411137d`, `80a45b23b1f6`, `b74b3186f458`, and `fb0b2fba35bc` each have `0 errors, 0 warnings`, and P4 64K / S31 `mm/` compile with **0 warnings**. `ae12399daabb` adds 2 undocumented-compatible warnings for `"raspberrypi,dsi-5inch"`.
+- [ ] **[PENDING | HW] Live boot verification of S31 (`COM7` / `COM24`) with `2f61c815777b`** — S31 boards are currently unplugged (`dw_mmc.o`, `dw_mmc-espressif.o`, `mm/page_alloc.o`, and `mm/shmem.o` compile-verified 0 warnings with `-j1`).
+- [ ] **[PRE-EXISTING | STYLE] `checkpatch.pl` branch warnings** — 0 errors, 147 minor pre-existing warnings; `4db5a411137d`, `80a45b23b1f6`, `b74b3186f458`, `fb0b2fba35bc`, `8ebcaab9be42`, `268d7d62ee1e`, and `2f61c815777b` each have `0 errors, 0 warnings`, and P4 64K / S31 `mm/` + `dw_mmc` compile with **0 warnings**. `ae12399daabb` adds 2 undocumented-compatible warnings for `"raspberrypi,dsi-5inch"`.
 - [ ] **[DEFERRED | SCOPE] Phase 4 (`arch/riscv/mm/` P4 MMU, `sched` hooks, radio `.inc` OSI shim)** — explicitly excluded from the upstreaming refactor scope.
 - [ ] **[NOT TESTED] Full 120+-commit incremental bisect build sweep** (skipped earlier under `-j1` wall-clock budget).
 - [ ] **[BLOCKED | HW] S31 Analog/ETM/PARLIO/SPI/UART/SDMMC overlays, Ethernet/USB/display traffic; P4 SDIO Wi-Fi module, Ethernet cable (NO-CARRIER), LP ELF**.
@@ -43,6 +42,11 @@
 ---
 
 ## 4. Fixed, Root-Caused & Verified
+
+### Round 18 — DSI Unbind Fix, `dw_mmc` Dual-Slot & SDIO, and CSI `TIMEOUT 1` Root-Cause Fix (`8ebcaab9be42`..`2f61c815777b`, live on `COM9` `#26–#28 SMP`)
+- [x] **[PASS | `esp32p4-dsi-drm` sysfs unbind/rebind panic (`8ebcaab9be42`)]** Unregistered `dsi->device` (with `get_device`/`put_device`) before `mipi_dsi_host_unregister()` in `esp32p4_dsi_unregister_host()`, and called it from `p4_remove()` after `drm_dev_unplug()` + `drm_atomic_helper_shutdown()`, preventing double `mipi_dsi_detach()` (`WARN_ON(!dsi->attached)`). Verified live on `#26`/`#28 SMP`: unbind removes `/dev/fb0` cleanly with zero `BUG`/`WARN`, and re-bind restores `720x1280` RGB565 `/dev/fb0` and `/dev/video4`.
+- [x] **[PASS | `dw_mmc` dual-slot & ESP32-C6 SDIO (`268d7d62ee1e`)]** Restored only the minimal dual-slot + `DW_MMC_QUIRK_SDIO_EDGE_IRQ` subset of pre-`abbac8e8f536` `dw_mmc.{c,h}` and `dw_mmc-espressif.c` (explicitly authorized; excludes noncoherent IDMAC, lost-IRQ hrtimer poll, P4 profile override, short SCR quirk, `irq_handler_lock`, and error log spam), while preserving `ESP32P4_SDMMC_MAX_SEGS = 64` across all registered slots. Verified live on `#26`/`#28 SMP`: `mmc0` high-speed SD card at 40 MHz (`max_segments=64`, cold 4 MiB `dd` in `0.29s` ≈ `13.8 MiB/s`, up from `1.79s` @ 20 MHz), `mmc1` onboard ESP32-C6 SDIO (`mmc1:0001:1` `0092:6666`, `mmc1:0001:2` `0092:7777`), `Slab: 4,096 kB`, `MemAvailable: 19,648 kB` w/ `fb0`. P4 and S31 `dw_mmc` objects both compile with 0 warnings (`-j1`); `checkpatch.pl` `0 errors, 0 warnings`.
+- [x] **[PASS | `esp32p4-csi` intermittent frame-1 `TIMEOUT 1` (`2f61c815777b`)]** Stop-path register diagnostics on `#26 SMP` showed 100% correlation (`3/3` failures across `nreq=2` and `nreq=1`, `0/77` passes): `frames=1, seq=1, brg_raw=0x24` (`dma_cfg_has_updated | discard_int_raw`), `flow=0x3c0` (depth `0`), `chen=0x3`, `dma_st=0x0`, `bts=0x95ff`, `host=(0,0,0)`. Upstream unmodified `ov5647.c` writes `{0x0100, 0x01}` inside `ov5647_set_mode()` and then updates `MIPI_CTRL00`/`FRAME_OFF_NUMBER`/`PAD_OUT` mid-stream. Starting `s_stream(1)` before clearing `CSI_BRG_INT_CLR`, arming VDMA, and setting `CSI_BRG_ENABLE = 1` eliminated the stall completely: **`100/100` consecutive opens on `#27 SMP` and `100/100` post-DSI-rebind on `#28 SMP` (`2,000` frames total, `0` failures, `0` `discard_int_raw`, `0` crashes)**. `checkpatch.pl` `0 errors, 0 warnings`; `-j1` build `0` warnings.
 
 ### Round 17 — Live 5" Display/Touch Verification & CSI HAL Alignment (`5c7569b59cde` / `3768a73`, live on `COM9` `#25 SMP`)
 - [x] **[PASS | 5" Display & Touch (`ae12399daabb`) verified live after 5V power cycle]** `panel_mcu` (`1-0045`) returns `0x89`, backlight `16/31`, `/dev/dri/card0` & `/dev/fb0` (`720x1280` RGB565, `800 Mbps/lane`, `dpi=80 MHz`, `connected enabled`, `28×64K` read OK), `Goodix-TS 1-005d` (`ID 911, version: 1060`) on `/dev/input/event1`, `Slab: 4,096 kB`, `MemAvailable: 17,920–18,624 kB` with `fb0` allocated.
