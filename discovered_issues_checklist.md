@@ -2,13 +2,13 @@
 
 **Updated:** 2026-12-30  
 **Current Local Repo State (clean, unpushed):**
-- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `ae12399daabb` (`80a45b23b1f6`..`ae12399daabb` on top of `4db5a411137d`; experimental `p4-4k-pages` branch removed totally)
+- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `5c7569b59cde` (`4db5a411137d`..`ae12399daabb` + ESP-IDF CSI HAL fix; experimental `p4-4k-pages` branch removed totally)
   - Modified upstream `.c` driver files under `drivers/` vs `v6.18`: **2** (`drivers/usb/dwc2/params.c`, `+43` lines; `drivers/gpu/drm/panel/panel-ilitek-ili9881c.c`, `+266/-9` lines restoring Pi OS `raspberrypi,dsi-5inch`). Plus `#ifndef` `-Wunused-function` guards in `mm/page_alloc.c` and `mm/shmem.c`.
-- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `e726f3d` (`linux-esp32-s31` pinned to `ae12399daabb`, `opensbi-esp32-s31` pinned to `909f54c`)
+- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `3768a73` (`linux-esp32-s31` pinned to `5c7569b59cde`, `opensbi-esp32-s31` pinned to `909f54c`)
 - `~/esp32-s31-linux`: `main` (checklist updated below)
 
 **Hardware Status:**
-- `COM9`: `Waveshare ESP32-P4-WIFI6-DEV-KIT` (`ESP32-P4` rev v1.3, 5" Raspberry Pi Touch Display 2, OV5647 CSI, MAC `e8:f6:0a:e0:f3:76`) — **Connected & live-verified with 64 KiB `#22 SMP`** (`ae12399daabb`, `p4-fit-r16`: `Slab: 3,968–4,032 kB`, `MemFree: 21,056–21,376 kB`, `MemAvailable: 21,568–21,888 kB`, `kmalloc-64k: 3 (192K)`, `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, `mmcblk2`: 64 seg / 256 KB, 4 MiB `dd`: `1.79s`, `mtd2`: `0.20s`); SPL, U-Boot, `/persist` preserved.
+- `COM9`: `Waveshare ESP32-P4-WIFI6-DEV-KIT` (`ESP32-P4` rev v1.3, 5" Raspberry Pi Touch Display 2, OV5647 CSI, MAC `e8:f6:0a:e0:f3:76`) — **Connected & live-verified with 64 KiB `#25 SMP`** (`p4-r17`: `fb0` `720x1280` RGB565 `connected enabled`, `panel_mcu` `0x89`, backlight `16/31`, `Goodix-TS ID 911 v1060`, `ov5647` `10/10` runs @ `50.2–51.4 fps`, `Slab: 4,096 kB`, `MemAvailable: 17,920–18,624 kB` w/ `fb0` / `21,568–21,888 kB` w/o `fb0`, `kmalloc-64k: 3`, `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, `mmcblk2`: `1.79s`, `mtd2`: `0.20s`); SPL, U-Boot, `/persist` preserved.
 - `COM7`: `ESP32-S31-Function-CoreBoard-1` (`ESP32-S31NRV16`, MAC `30:ed:a0:f3:d4:ac`) — **Currently unplugged**; `mm/page_alloc.o` & `mm/shmem.o` compile-verified cleanly on `k-s31-final` (`-j1`).
 - `COM24`: `Waveshare ESP32-S31-Zero` (`ESP32-S31NRV32`, MAC `1c:29:04:d7:ee:dc`) — **Currently unplugged**; `xipImage` + `esp32s31-waveshare-zero.dtb` staged.
 
@@ -17,8 +17,8 @@
 ## 1. Open Gaps Requiring Upstream / Bootloader / Driver / Hardware Action
 
 - [ ] **[HIGH | P4 | `dw_mmc` slot 1]** ESP32-C6 SDIO (`mmc1`) does not probe on the shared dual-slot controller because unmodified upstream `drivers/mmc/host/dw_mmc.c` only registers one `mmc_host` per platform device. Slot 0 (`mmcblk2`, SD card) works cleanly in IDMAC DMA mode (`max_segments=64`, `2.23 MB/s`).
-- [ ] **[MEDIUM | P4 | `esp32p4-csi` intermittent frame-1 `TIMEOUT 1`]** Repeat-open LP-11 failure is fixed (`80a45b23b1f6`), and `10/10` consecutive `nreq=2`/`nreq=1` runs passed (`50.2–50.3 fps`). However, ~15% of opens (`RUN_1` and `RUN_5` in a 10-run sweep after cold reset, plus 1 run earlier) still time out on frame 1 (`TIMEOUT 1`, `dt=2.059s`, `RC=2`). Note `/proc/interrupts` shows `P4-CLIC 24 Edge` while DTS specifies `<24 4>` (level-high), and `camera_irq()` clears `INT_CLR0` without a readback barrier.
-- [ ] **[BLOCKED | HW | MEDIUM | P4 display MCU `1-0045` / `1-005d` `-ENXIO`]** `raspberrypi,dsi-5inch` (`ae12399daabb`) is restored and built cleanly, but live re-verification of `/dev/dri*`, `/dev/fb0`, and `Goodix-TS` on `COM9` is blocked because `panel_mcu` (`1-0045`) and `1-005d` currently return `-ENXIO` (`-6`) on **both** untouched rollback `#20 SMP` (`dsi-7inch`, `4db5a411137d`) and `#21/#22 SMP` (`dsi-5inch`). On `i2c-1`, `0x18` (`es8311`) and `0x36` (`ov5647`) ACK cleanly while `0x65` responds only during `i2cdetect -y -r 1` read sweeps (NACKs direct reads and `i2ctransfer`). Requires physical 5V power-cycle / display FPC check.
+- [ ] **[MEDIUM | P4 | `esp32p4-csi` intermittent frame-1 `TIMEOUT 1`]** Repeat-open LP-11 blocking is fixed for both `fb0` off (`80a45b23b1f6`) and `fb0` on (`5c7569b59cde`, `10/10` consecutive runs @ `50.2–51.4 fps` on `#25 SMP`). An intermittent `~10–15%` frame-1 `TIMEOUT 1` (`dt=2.058–2.059s`, `RC=2`) was still observed earlier (e.g. `R7` on `#24 SMP`, `RUN_1`/`RUN_5` on `#22`). Note `/proc/interrupts` shows `P4-CLIC 24 Edge` cosmetically because `dsi_map_irq()` doesn't call `irq_set_irq_type()`, while `irq-esp-clic-p4.c` configures the slot as `IRQ_TYPE_LEVEL_HIGH`.
+- [ ] **[LOW | P4 | `esp32p4-dsi-drm` sysfs unbind panic]** Writing `500a0000.display-controller` to `/sys/bus/platform/drivers/esp32p4-dsi-drm/unbind` triggers `Kernel BUG [#1]` (`cause: 00000003`) in `mipi_dsi_detach()` via `ili9881c_dsi_remove()`.
 - [ ] **[LOW | P4 | `esp32p4-mmu`]** `no DMA_MEMSET channel for async zero-page pool` — all 3 `axi_dma` channel pairs are claimed by `sha` (pair 0), `aes` (pair 1), and `cam` (pair 2); MMU falls back cleanly to CPU zero-page.
 
 ---
@@ -44,6 +44,10 @@
 
 ## 4. Fixed, Root-Caused & Verified
 
+### Round 17 — Live 5" Display/Touch Verification & CSI HAL Alignment (`5c7569b59cde` / `3768a73`, live on `COM9` `#25 SMP`)
+- [x] **[PASS | 5" Display & Touch (`ae12399daabb`) verified live after 5V power cycle]** `panel_mcu` (`1-0045`) returns `0x89`, backlight `16/31`, `/dev/dri/card0` & `/dev/fb0` (`720x1280` RGB565, `800 Mbps/lane`, `dpi=80 MHz`, `connected enabled`, `28×64K` read OK), `Goodix-TS 1-005d` (`ID 911, version: 1060`) on `/dev/input/event1`, `Slab: 4,096 kB`, `MemAvailable: 17,920–18,624 kB` with `fb0` allocated.
+- [x] **[PASS | `esp32p4-csi` ESP-IDF HAL alignment & LP-11 false-positive fix (`5c7569b59cde`)]** With `fb0` and `Goodix-TS` active after power cycle, `ov5647` still reported `CSI_PHY_STOPSTATE=0x0` before `s_stream(1)` even after `EN` reset and `0x0103=0x01` SW reset (all clocks/resets clean: `clk18=0x7c055d7c`, `dphy3c=0x2b3`, `rstc0=0x0`, `rx=0x10000`). Enabled `BIT(10)|BIT(11)` in `P4_CSI_BUS_CLOCKS`, cleared `CSI_PHY_TEST_CTRL1` before `testclr`, dropped the spurious pre-`s_stream(1)` LP-11 poll (matching ESP-IDF `mipi_csi_hal_init()`), disabled `CSI_BRG_ENABLE` before stopping VDMA (matching `s_ctlr_csi_stop()`), and added an `INT_ST0` readback barrier after `INT_CLR0`. Verified live on `#25 SMP` with `fb0` + `Goodix-TS` active: **`10/10` consecutive runs captured `10/10` frames @ `50.2–51.4 fps` (`0.195–0.199s`)** with zero warnings or LP-11 errors (`checkpatch.pl` `0 errors, 0 warnings`; `-j1` build `0` warnings).
+
 ### Round 16 — CSI Repeat-Open, PMAC Gap CPUHP, `mm/` Warnings & `dsi-5inch` Restore (`80a45b23b1f6`..`ae12399daabb` / `e726f3d`, live on `COM9` `#22 SMP`)
 - [x] **[PASS | `esp32p4-csi` repeat-open LP-11 timeout (`80a45b23b1f6`)]** Reset `CSI_PHY_TEST_CTRL0/1` and widen LP-11 poll (`10 ms → 100 ms`) in `csi_receiver_init()`; power down D-PHY, clear test controls, and pulse `P4_CSI_RESET_MASK` in `csi_receiver_stop()`; switch `start()` error and `stop()` sensor PM release to `pm_runtime_put_sync()`. Repeat opens now pass LP-11 and `STREAMON` consistently (`10/10` consecutive `nreq=2`/`nreq=1` runs captured `10/10` frames @ `50.2–50.3 fps`, `0.199s`). Separate intermittent frame-1 `TIMEOUT 1` tracked in §1.
 - [x] **[PASS | `p4_pmac_verify_gap()` under `CONFIG_HOTPLUG_CPU=y` (`b74b3186f458`)]** Dropped `__ro_after_init` from `p4_pmac_gap_verified[]` and `__init` from `p4_pmac_verify_gap_cpu()`, registered `CPUHP_AP_ONLINE_DYN` to mark online harts with discovered PMAC slots and clear `p4_pmac_gap_verified[]` on offline (kept `p4_pmac_ro_verified[]` `__ro_after_init`). Verified live on `#22 SMP`: `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, **`0` `pmp_refills`** and `trusted_budget_fallbacks=0` under `cow_only=1`, and major 64 KiB speedups:
@@ -52,7 +56,7 @@
   - `PY2M` (`#21 SMP`): `2.30s → 1.06s` (`cow_only=0`), `0.69s` (`cow_only=1`)
   - `25× /bin/true` (`#21 SMP`): `0.71–0.72s → 0.65s` (`cow_only=0`), `0.66s` (`cow_only=1`); `mtd2` 4 MiB `dd`: `0.24s → 0.20s`
 - [x] **[PASS | 2 `-Wunused-function` warnings fixed (`fb0b2fba35bc`)]** Guarded `zone_highsize()` under `#ifndef CONFIG_ARCH_COMPACT_PCP_LISTS` (`mm/page_alloc.c`) and `zero_pipe_buf_get()`..`shmem_file_splice_read()` under `#ifndef CONFIG_ESP32P4_SLUB_SUBPAGE` (`mm/shmem.c`). Zero compiler warnings on both P4 64K and S31 `mm/` (`-j1`); `checkpatch.pl` `0 errors, 0 warnings`.
-- [x] **[RESTORED | `raspberrypi,dsi-5inch` panel match (`ae12399daabb`)]** Applied backed-up Pi OS panel patch matching `07aff3e43a7f` (previously live-verified on `#15 SMP`). Re-verification on `#22 SMP` pending physical 5V power-cycle / FPC check (see §1).
+- [x] **[PASS | `raspberrypi,dsi-5inch` panel match (`ae12399daabb`)]** Restored Pi OS panel patch matching `07aff3e43a7f`; verified live on `#22/#25 SMP` after 5V power cycle (see Round 17).
 - [x] **[PASS | Firmware submodule pin (`e726f3d`)]** Pinned `linux-esp32-s31` in `~/esp32-s31-linux-firmware` (`s31-merge-ready`) to `ae12399daabb`.
 
 ### Round 15 — Fix 12.25 MiB `kmalloc-64k` Regression & Remove 4 KiB Implementation (`4db5a411137d`, live on `COM9` `#20 SMP`)
