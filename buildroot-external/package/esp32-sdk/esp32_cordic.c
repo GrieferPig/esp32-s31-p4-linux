@@ -51,27 +51,33 @@ struct cordic_shm_lock {
 static int g_uio_fd = -1;
 static volatile uint32_t *g_regs;
 static struct cordic_shm_lock *g_shm;
-static int g_init_done;
+static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
 
-static void esp32_cordic_init_shm_lock(void)
+static bool esp32_cordic_init_shm_lock(void)
 {
 	int fd;
 	struct stat st;
 	void *p;
+	bool ok = false;
 
-	fd = open(CORDIC_LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+	/*
+	 * All hardware callers must share the same synchronization object so no
+	 * process can access CORDIC registers under an independent lock.
+	 */
+	fd = open(CORDIC_LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0666);
 	if (fd < 0)
-		return;
+		return false;
 	if (flock(fd, LOCK_EX) < 0) {
 		close(fd);
-		return;
+		return false;
 	}
-	if (fstat(fd, &st) == 0 && st.st_size < (off_t)sizeof(*g_shm)) {
-		if (ftruncate(fd, sizeof(*g_shm)) < 0) {
-			flock(fd, LOCK_UN);
-			close(fd);
-			return;
-		}
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode))
+		goto out_unlock;
+	/* Override process umask so unprivileged processes can share the lock. */
+	(void)fchmod(fd, 0666);
+	if (st.st_size < (off_t)sizeof(*g_shm)) {
+		if (ftruncate(fd, sizeof(*g_shm)) < 0)
+			goto out_unlock;
 	}
 	p = mmap(NULL, sizeof(*g_shm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (p != MAP_FAILED) {
@@ -80,40 +86,48 @@ static void esp32_cordic_init_shm_lock(void)
 		if (__atomic_load_n(&shm->magic, __ATOMIC_ACQUIRE) != CORDIC_LOCK_MAGIC) {
 			pthread_mutexattr_t attr;
 
-			pthread_mutexattr_init(&attr);
-			pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
-			pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST);
-			if (pthread_mutex_init(&shm->mtx, &attr) == 0)
-				__atomic_store_n(&shm->magic, CORDIC_LOCK_MAGIC, __ATOMIC_RELEASE);
-			pthread_mutexattr_destroy(&attr);
+			if (pthread_mutexattr_init(&attr) == 0) {
+				if (pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED) == 0 &&
+				    pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST) == 0 &&
+				    pthread_mutex_init(&shm->mtx, &attr) == 0)
+					__atomic_store_n(&shm->magic, CORDIC_LOCK_MAGIC, __ATOMIC_RELEASE);
+				pthread_mutexattr_destroy(&attr);
+			}
 		}
-		if (__atomic_load_n(&shm->magic, __ATOMIC_ACQUIRE) == CORDIC_LOCK_MAGIC)
+		if (__atomic_load_n(&shm->magic, __ATOMIC_ACQUIRE) == CORDIC_LOCK_MAGIC) {
 			g_shm = shm;
-		else
+			ok = true;
+		} else {
 			munmap(p, sizeof(*g_shm));
+		}
 	}
+out_unlock:
 	flock(fd, LOCK_UN);
 	close(fd);
+	return ok;
 }
 
 static int esp32_cordic_lock(void)
 {
-	if (g_shm) {
-		int rc = pthread_mutex_lock(&g_shm->mtx);
+	int rc;
 
-		if (rc == EOWNERDEAD)
-			rc = pthread_mutex_consistent(&g_shm->mtx);
-		return rc ? -rc : 0;
+	if (!g_shm)
+		return -ENOLCK;
+	rc = pthread_mutex_lock(&g_shm->mtx);
+	if (rc == EOWNERDEAD) {
+		rc = pthread_mutex_consistent(&g_shm->mtx);
+		if (rc) {
+			pthread_mutex_unlock(&g_shm->mtx);
+			return -rc;
+		}
 	}
-	return flock(g_uio_fd, LOCK_EX) < 0 ? -errno : 0;
+	return rc ? -rc : 0;
 }
 
 static void esp32_cordic_unlock(void)
 {
 	if (g_shm)
 		pthread_mutex_unlock(&g_shm->mtx);
-	else
-		flock(g_uio_fd, LOCK_UN);
 }
 
 static inline void mmio_write(uint32_t off, uint32_t val)
@@ -159,14 +173,10 @@ static bool uio_is_cordic(const char *uio_name)
 	return false;
 }
 
-static void esp32_cordic_init(void)
+static void esp32_cordic_init_once(void)
 {
 	DIR *dir;
 	struct dirent *de;
-
-	if (g_init_done)
-		return;
-	g_init_done = 1;
 
 	dir = opendir("/sys/class/uio");
 	if (!dir)
@@ -194,12 +204,22 @@ static void esp32_cordic_init(void)
 			continue;
 		}
 
+		if (!esp32_cordic_init_shm_lock()) {
+			munmap(map, CORDIC_MMIO_SIZE);
+			close(fd);
+			break;
+		}
+
 		g_uio_fd = fd;
 		g_regs = (volatile uint32_t *)map;
-		esp32_cordic_init_shm_lock();
 		break;
 	}
 	closedir(dir);
+}
+
+static void esp32_cordic_init(void)
+{
+	pthread_once(&g_init_once, esp32_cordic_init_once);
 }
 
 const char *esp32_cordic_backend(void)
