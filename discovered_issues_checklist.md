@@ -2,9 +2,9 @@
 
 **Updated:** 2026-12-30  
 **Current Local Repo State (clean, unpushed):**
-- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `ed29de4f0352` (Round 21 `arch/riscv/Kconfig` S31 `RISCV_TIMER` fix on top of Round 20 `726004334474`; **0** `esp32`/`s31`/`p4`/`radio` `.inc` fragments remain; experimental `p4-4k-pages` branch removed totally)
+- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `e5ca0659076b` (Round 22 S31 `emac` compat + `ili9881c` DT binding + overlay audit on top of Round 21 `ed29de4f0352`; **0** `esp32`/`s31`/`p4`/`radio` `.inc` fragments remain; experimental `p4-4k-pages` branch removed totally)
   - Modified upstream `.c` driver files under `drivers/` vs `v6.18`: **3** (`drivers/usb/dwc2/params.c`, `drivers/gpu/drm/panel/panel-ilitek-ili9881c.c`, `drivers/mmc/host/dw_mmc.c` — explicitly approved dual-slot + `SDIO_EDGE_IRQ` subset). Plus `drivers/mmc/host/dw_mmc.h` and `#ifndef` `-Wunused-function` guards in `mm/page_alloc.c` and `mm/shmem.c`.
-- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `376588c` (`linux-esp32-s31` pinned to `ed29de4f0352`, `opensbi-esp32-s31` pinned to `909f54c`)
+- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `b363fe3` (`linux-esp32-s31` pinned to `e5ca0659076b`, `opensbi-esp32-s31` pinned to `909f54c`)
 - `~/esp32-s31-linux`: `main` (checklist updated below)
 
 **Hardware Status:**
@@ -16,30 +16,37 @@
 
 ## 1. Open Gaps Requiring Upstream / Bootloader / Driver / Hardware Action
 
-- [ ] **[MONITOR | P4 | single `sh[90]` SIGSEGV on `#25 SMP`]** Observed once immediately after `FAIL 23` (`TIMEOUT 1`) on `p4-r17` (`epc=0x00200020, ra=0x00200020, t1="/cam", cause=1`). Did not recur across `510` subsequent CSI runs (`80` on `#26`, `100` on `#27`, `100` on `#28`, `100` on `#29`, `100` on `#30`, `30` on `#31`). The preceding `TIMEOUT 1` stall itself was fixed in `2f61c815777b`; re-open if ever observed again.
+- [ ] **[MONITOR | P4 | single `sh[90]` SIGSEGV on `#25 SMP`]** Observed once immediately after `FAIL 23` (`TIMEOUT 1`) on `p4-r17` (`epc=0x00200020, ra=0x00200020, t1="/cam", cause=1`). Did not recur across `510` subsequent CSI runs (`80` on `#26`, `100` on `#27`, `100` on `#28`, `100` on `#29`, `100` on `#30`, `30` on `#31`). The preceding `TIMEOUT 1` stall itself was fixed in `2f61c815777b`; re-open if ever observed again (`COM9` currently unplugged).
+- [ ] **[OPEN | S31 | `twai0`/`twai1` (`ctucanfd_platform.c`) regression from `abbac8e8f536`]** Live `esp32-overlay apply twai0/twai1 --volatile` on `COM24` fails with `CTU_CAN_FD signature not found` (`20394000.can`, `20395000.can`) because unmodified upstream `drivers/net/can/ctucanfd/ctucanfd_platform.c` never calls `devm_clk_get_optional_enabled()`, `devm_reset_control_get_optional_exclusive()`, or `pm_runtime_get_sync()`, leaving `ESP32S31_CLK_TWAI*` gated and `ESP32S31_RST_TWAI*` asserted. Requires explicit approval to add a minimal ~12-line upstreamable `clk`/`reset` patch in `ctucanfd_platform.c` (plus optional `espressif,esp32s31-twaifd` quirks if `STM`/timestamp/filters are needed).
 
 ---
 
 ## 2. Open / Blocked Findings (Pre-Existing / Hardware)
 
-- [ ] **[BLOCKED | SW | LOW] `hostapd` v2.11 / `wpa_supplicant` built without `SAE` (WPA3)** — `BR2_PACKAGE_*_WPA3` unconditionally selects `libopenssl`; S31 SquashFS only has `77,824 B` (`76 KiB`) free.
-- [ ] **[BLOCKED | HW | LOW] `COM24` USB-Serial/JTAG drops characters on fast uploads** — pace serial writes or transfer binaries over Wi-Fi TCP.
+- [ ] **[BLOCKED | SW | LOW] `hostapd` v2.11 / `wpa_supplicant` built without `SAE` (WPA3)** — verified in `buildroot/package/{hostapd,wpa_supplicant}/Config.in`: `BR2_PACKAGE_*_WPA3` unconditionally selects `BR2_PACKAGE_OPENSSL` + `BR2_PACKAGE_OPENSSL_FORCE_LIBOPENSSL`; S31 `rootfs.squashfs` is `6,864,896 / 6,946,816 B` (`81,920 B` free in `mtd7`).
 - [ ] **[LOW | S31] `crypto@20508000` intentionally `status = "disabled"` in `esp32s31.dtsi:415`** (closed Wi-Fi stack owns AES island while associated).
-- [ ] **[LOW | S31/P4] I2C at 100 kHz, PSRAM `memcpy` vs `memset`, SPI Flash MTD sequential read** (measured baselines documented).
+- [ ] **[LOW | S31/P4] I2C at 100 kHz, PSRAM `memcpy` vs `memset`, SPI Flash MTD sequential read** — S31 `COM24` `mtd6`/`mtd7` 4 MiB sequential read verified at `0.37s` (`10.8 MiB/s`); `i2c0`/`i2c1` probe at `100000 Hz` (`version 0x2505060`).
 
 ---
 
 ## 3. Remaining Static Analysis & Untested Coverage
 
-- [ ] **[PENDING | HW] Live boot verification of `COM7` (`ESP32-S31-Function-CoreBoard-1`) with `ed29de4f0352`** — `COM24` (`Waveshare ESP32-S31-Zero`) is live-verified in Round 21; `COM7` remains unplugged.
-- [ ] **[PRE-EXISTING | STYLE] `checkpatch.pl` branch warnings** — 0 errors, 147 minor pre-existing warnings; `4db5a411137d`..`330b7cc47247` (excluding `ae12399daabb`) each have `0 errors, 0 warnings`, and P4 64K / S31 `mm/`, `dw_mmc`, and `espressif-gdma-ahb.o` compile with **0 warnings**. `ae12399daabb` adds 2 undocumented-compatible warnings for `"raspberrypi,dsi-5inch"`.
+- [ ] **[PENDING | HW] Live boot verification of `COM7` (`ESP32-S31-Function-CoreBoard-1`) with `e5ca0659076b`** — `COM24` (`Waveshare ESP32-S31-Zero`) is live-verified in Rounds 21–22; `COM7` remains unplugged (incl. YT8531 RGMII `emac`).
+- [ ] **[PRE-EXISTING | STYLE] `checkpatch.pl` branch warnings** — `ae12399daabb`'s 2 undocumented-compatible warnings for `"raspberrypi,dsi-5inch"` are **fixed** in `e5ca0659076b`. Remaining findings are pre-existing style/comment/commit-trailer warnings (notably moved legacy `.inc` code in `00fdd6f76524`: 144 warnings; `726004334474`: 137 errors / 624 warnings inside the S31 radio shim; `Signed-off-by` missing on local commits).
 - [ ] **[REMAINING | HARDWARE-SPECIFIC] Phase 4 core internals** — safe cleanups completed in Round 20 (`99b5aa9ed0be`..`726004334474`); remaining code is inherently SoC-specific (P4 M-mode PMP/PMAC/MSPI0 MMU with no Sv32 walker, P4 dual-core MMU & S31 radio PI/fair-server scheduler hooks, S31 radio blob OS/S-mode shim `.c` files).
-- [ ] **[NOT TESTED] Full 120+-commit incremental bisect build sweep** (skipped earlier under `-j1` wall-clock budget).
-- [ ] **[BLOCKED | HW] S31 Analog/ETM/PARLIO/SPI/UART/SDMMC overlays, Ethernet/USB/display traffic; P4 SDIO Wi-Fi module, Ethernet cable (NO-CARRIER), LP ELF**.
+- [ ] **[NOT TESTED] Full 120+-commit incremental bisect build sweep** (skipped under `-j1` wall-clock budget).
+- [ ] **[BLOCKED | HW] External-hardware/unplugged coverage:** S31 `COM7` YT8531 Ethernet, SDMMC cards, I2C/SPI/UART/CAN/PARLIO/I2S/ETM/analog external wiring, `usb-device`/`i80-ili9341`; P4 (`COM9`) SDIO Wi-Fi traffic, Ethernet cable (`NO-CARRIER`), LP ELF. *(S31 software-side `--volatile` overlay apply/bind/remove verified on `COM24` in Round 22: 19/22 overlays clean, `twai0`/`twai1` open in §1, `gmac` double-probe fixed.)*
 
 ---
 
 ## 4. Fixed, Root-Caused & Verified
+
+### Round 22 — `COM24` Upload Retest, S31 Overlay Sweep, `emac` Double-Probe Fix & `ili9881c` DT Binding (`f6c1dd318918`, `e5ca0659076b` / `b363fe3`, live on `COM24`)
+- [x] **[PASS | `COM24` raw upload retest — false alarm cleared]** Sent **4 KiB ASCII** and **64 KiB binary (`0x00..0xFF`)** unpaced in a single `$sp.Write()` over `COM24` with `DtrEnable=$true; RtsEnable=$false` and `stty raw -echo`: `65,536 B` transferred in `278 ms` (`229.9 KiB/s`) with **bit-exact SHA-256** (`7daca209...27e4c2`). Prior character drops were line-discipline (`icanon`/echo) or missing `DtrEnable`, not a USB-Serial/JTAG driver drop bug.
+- [x] **[PASS | S31 `mtd` read baseline (`COM24`)]** `mtd6` and `mtd7` 4 MiB sequential read: `0.37s` (`10.8 MiB/s`).
+- [x] **[PASS | S31 `--volatile` overlay sweep (`COM24`)]** Tested **22 overlays** (`RC=0`, `active-count: 0`, zero traps): **19/22** applied, bound, and removed cleanly (`timers`, `watchdogs` `/dev/watchdog0..2`, `i2c0` `/dev/i2c-0` `100 kHz`, `i2c1` `100 kHz`, `gpspi2` `/dev/spidev2.0`, `gpspi3`, `uart1..3` `/dev/ttyS1..3`, `analog` `iio:device0..3`, `pwm-counter` `pwmchip0..6`, `etm` `20393000.event-matrix`, `parlio` `2038e000.parallel-io`, `ds` `soc:digital-signature`, `ecdsa` `soc:ecdsa`, `bitscrambler` `20356000.bitscrambler`, `gdma`, `i2s0`/`i2s1` `card0`/`pcmC0D0c`/`pcmC0D0p`), plus conflict rejection on stacked overlapping GPIO/resource overlays. Uncovered `twai0`/`twai1` `CTU_CAN_FD signature not found` (tracked in §1) and `emac` double-probe (fixed below).
+- [x] **[PASS | S31 `emac` `stmmaceth` double-probe (`f6c1dd318918`)]** Dropped `"snps,dwmac"` fallback from `emac` in `arch/riscv/boot/dts/espressif/esp32s31.dtsi` (matching `esp32p4.dtsi`'s `espressif,esp32p4-dwmac`). Rebuilt both `esp32s31-waveshare-zero.dtb` (`30,247 B`) and `esp32s31-coreboard.dtb` (`-j1`), flashed DTB only (`0x5E000`) to `COM24`, and confirmed `esp32-overlay apply gmac --volatile` no longer triggers `stmmaceth` (only `dwmac-espressif` probes and returns `-22` on PHY-less S31-Zero).
+- [x] **[PASS | `raspberrypi,dsi-5inch` DT binding (`e5ca0659076b`)]** Added `raspberrypi,dsi-5inch` to `Documentation/devicetree/bindings/display/panel/ilitek,ili9881c.yaml`, eliminating the undocumented-compatible warnings from `ae12399daabb` (`checkpatch.pl`: `NO_UNDOC_COMPAT_WARN_REMAINING`).
 
 ### Round 21 — S31 Live Verification on `COM24` & `RISCV_TIMER` Conflict Fix (`ed29de4f0352` / `376588c`, live on `COM24` `#22 SMP`)
 - [x] **[PASS | S31 `726004334474` boot hang root-caused & fixed (`ed29de4f0352`)]** First live boot of `726004334474` (`#21 SMP`, `s31-zero-r24`) on `COM24` hung right after `Mountpoint-cache hash table entries`: `arch/riscv/Kconfig:220` still had `select RISCV_TIMER if RISCV_SBI` after `abbac8e8f536` restored unmodified upstream `drivers/clocksource/timer-riscv.c`, so `riscv-timer` claimed `sched_clock` at 320 MHz (freezes in WFI) and `irq 9` (`RV_IRQ_TIMER`), causing `espressif-systimer` to fail with `genirq: Flags mismatch irq 9 ... -16` before `cpuhp_setup_state()` could register `s31_clock_event` or call `esp32s31_systimer_irq_starting(cpu)` (direct CLIC slot 41). Fixed `arch/riscv/Kconfig:220` to `select RISCV_TIMER if RISCV_SBI && !SOC_ESP32S31` (matching line 96's `!SOC_ESP32P4` guard for `CLINT_TIMER`; upstream `timer-riscv.c` untouched; zero impact on P4 since P4 is `!RISCV_SBI && !SOC_ESP32S31`).
