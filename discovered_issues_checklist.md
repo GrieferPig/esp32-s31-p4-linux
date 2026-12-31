@@ -2,25 +2,24 @@
 
 **Updated:** 2026-12-30  
 **Current Local Repo State (clean, unpushed):**
-- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `4db5a411137d` (`mmc: dw_mmc-espressif: cap ESP32-P4 max_segs to 64`, fixing the 12.25 MiB `kmalloc-64k` regression; experimental `p4-4k-pages` branch removed totally)
-  - Modified upstream `.c` driver files under `drivers/` vs `v6.18`: **1** (`drivers/usb/dwc2/params.c`, `+43` lines). Patch backup for unrelated `raspberrypi,dsi-5inch` (`07aff3e43a7f`, `panel-ilitek-ili9881c.c`) saved at `scratch/0001-drm-panel-ili9881c-restore-raspberrypi-dsi-5inch-mat.patch`.
-- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `4945c57` (`linux-esp32-s31` pinned to `c32d7e535148`, `opensbi-esp32-s31` pinned to `909f54c`)
+- `~/linux-esp32-s31`: `v6.18-esp32-s31-merge-ready` @ `ae12399daabb` (`80a45b23b1f6`..`ae12399daabb` on top of `4db5a411137d`; experimental `p4-4k-pages` branch removed totally)
+  - Modified upstream `.c` driver files under `drivers/` vs `v6.18`: **2** (`drivers/usb/dwc2/params.c`, `+43` lines; `drivers/gpu/drm/panel/panel-ilitek-ili9881c.c`, `+266/-9` lines restoring Pi OS `raspberrypi,dsi-5inch`). Plus `#ifndef` `-Wunused-function` guards in `mm/page_alloc.c` and `mm/shmem.c`.
+- `~/esp32-s31-linux-firmware`: `s31-merge-ready` @ `e726f3d` (`linux-esp32-s31` pinned to `ae12399daabb`, `opensbi-esp32-s31` pinned to `909f54c`)
 - `~/esp32-s31-linux`: `main` (checklist updated below)
 
 **Hardware Status:**
-- `COM9`: `Waveshare ESP32-P4-WIFI6-DEV-KIT` (`ESP32-P4` rev v1.3, 5" Raspberry Pi Touch Display 2, OV5647 CSI, MAC `e8:f6:0a:e0:f3:76`) — **Connected & live-verified with 64 KiB `#20 SMP`** (`4db5a411137d`, `p4-fit-r9-fixed`: `Slab: 4,096 kB`, `MemFree: 20,352–20,416 kB`, `MemAvailable: 20,864–20,928 kB`, `kmalloc-64k: 3 (192K)`, `mmcblk2`: 64 seg / 256 KB, 4 MiB `dd`: `1.79s`); SPL, U-Boot, `/persist` preserved.
-- `COM7`: `ESP32-S31-Function-CoreBoard-1` (`ESP32-S31NRV16`, MAC `30:ed:a0:f3:d4:ac`) — **Currently unplugged**; S31 `xipImage` (`7,004,108 B`) + DTBs staged.
+- `COM9`: `Waveshare ESP32-P4-WIFI6-DEV-KIT` (`ESP32-P4` rev v1.3, 5" Raspberry Pi Touch Display 2, OV5647 CSI, MAC `e8:f6:0a:e0:f3:76`) — **Connected & live-verified with 64 KiB `#22 SMP`** (`ae12399daabb`, `p4-fit-r16`: `Slab: 3,968–4,032 kB`, `MemFree: 21,056–21,376 kB`, `MemAvailable: 21,568–21,888 kB`, `kmalloc-64k: 3 (192K)`, `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, `mmcblk2`: 64 seg / 256 KB, 4 MiB `dd`: `1.79s`, `mtd2`: `0.20s`); SPL, U-Boot, `/persist` preserved.
+- `COM7`: `ESP32-S31-Function-CoreBoard-1` (`ESP32-S31NRV16`, MAC `30:ed:a0:f3:d4:ac`) — **Currently unplugged**; `mm/page_alloc.o` & `mm/shmem.o` compile-verified cleanly on `k-s31-final` (`-j1`).
 - `COM24`: `Waveshare ESP32-S31-Zero` (`ESP32-S31NRV32`, MAC `1c:29:04:d7:ee:dc`) — **Currently unplugged**; `xipImage` + `esp32s31-waveshare-zero.dtb` staged.
 
 ---
 
-## 1. Open Gaps Requiring Upstream / Bootloader / Driver Changes
+## 1. Open Gaps Requiring Upstream / Bootloader / Driver / Hardware Action
 
 - [ ] **[HIGH | P4 | `dw_mmc` slot 1]** ESP32-C6 SDIO (`mmc1`) does not probe on the shared dual-slot controller because unmodified upstream `drivers/mmc/host/dw_mmc.c` only registers one `mmc_host` per platform device. Slot 0 (`mmcblk2`, SD card) works cleanly in IDMAC DMA mode (`max_segments=64`, `2.23 MB/s`).
-- [ ] **[MEDIUM | P4 | `esp32p4-csi`]** Second and subsequent `cam_test` opens after boot fail with `espressif-csi 5009f000.csi: CSI lanes did not enter LP-11: 0x0` (`STREAMON: Operation timed out`) at `drivers/media/platform/espressif/esp32p4-csi.c:238`.
-- [ ] **[MEDIUM | P4 | `raspberrypi,dsi-5inch` panel match]** `v6.18-esp32-s31-merge-ready` uses upstream `"raspberrypi,dsi-7inch"` (`c32d7e535148`); the Pi OS `"raspberrypi,dsi-5inch"` entry (`07aff3e43a7f`, previously on `p4-4k-pages`) is backed up as a patch in `scratch/` and not currently applied on `v6.18-esp32-s31-merge-ready`.
+- [ ] **[MEDIUM | P4 | `esp32p4-csi` intermittent frame-1 `TIMEOUT 1`]** Repeat-open LP-11 failure is fixed (`80a45b23b1f6`), and `10/10` consecutive `nreq=2`/`nreq=1` runs passed (`50.2–50.3 fps`). However, ~15% of opens (`RUN_1` and `RUN_5` in a 10-run sweep after cold reset, plus 1 run earlier) still time out on frame 1 (`TIMEOUT 1`, `dt=2.059s`, `RC=2`). Note `/proc/interrupts` shows `P4-CLIC 24 Edge` while DTS specifies `<24 4>` (level-high), and `camera_irq()` clears `INT_CLR0` without a readback barrier.
+- [ ] **[BLOCKED | HW | MEDIUM | P4 display MCU `1-0045` / `1-005d` `-ENXIO`]** `raspberrypi,dsi-5inch` (`ae12399daabb`) is restored and built cleanly, but live re-verification of `/dev/dri*`, `/dev/fb0`, and `Goodix-TS` on `COM9` is blocked because `panel_mcu` (`1-0045`) and `1-005d` currently return `-ENXIO` (`-6`) on **both** untouched rollback `#20 SMP` (`dsi-7inch`, `4db5a411137d`) and `#21/#22 SMP` (`dsi-5inch`). On `i2c-1`, `0x18` (`es8311`) and `0x36` (`ov5647`) ACK cleanly while `0x65` responds only during `i2cdetect -y -r 1` read sweeps (NACKs direct reads and `i2ctransfer`). Requires physical 5V power-cycle / display FPC check.
 - [ ] **[LOW | P4 | `esp32p4-mmu`]** `no DMA_MEMSET channel for async zero-page pool` — all 3 `axi_dma` channel pairs are claimed by `sha` (pair 0), `aes` (pair 1), and `cam` (pair 2); MMU falls back cleanly to CPU zero-page.
-- [ ] **[LOW | P4 | `p4_pmac_verify_gap()`]** Skips populating `p4_pmac_gap_verified[]` when `CONFIG_HOTPLUG_CPU=y`.
 
 ---
 
@@ -35,8 +34,8 @@
 
 ## 3. Remaining Static Analysis & Untested Coverage
 
-- [ ] **[PENDING | HW] Live boot verification of S31 (`COM7` / `COM24`) with `4db5a411137d`** — S31 boards are currently unplugged.
-- [ ] **[PRE-EXISTING | STYLE] `checkpatch.pl` branch warnings** — 0 errors, 147 minor pre-existing warnings; `4db5a411137d` has 0 errors / 0 warnings and `W=1` clean on `dw_mmc-espressif.o`. P4 64K shows 2 pre-existing `-Wunused-function` warnings (`mm/shmem.c:3799`, `mm/page_alloc.c:5901`).
+- [ ] **[PENDING | HW] Live boot verification of S31 (`COM7` / `COM24`) with `ae12399daabb`** — S31 boards are currently unplugged (`mm/page_alloc.o` and `mm/shmem.o` compile-verified 0 warnings with `-j1`).
+- [ ] **[PRE-EXISTING | STYLE] `checkpatch.pl` branch warnings** — 0 errors, 147 minor pre-existing warnings; `4db5a411137d`, `80a45b23b1f6`, `b74b3186f458`, and `fb0b2fba35bc` each have `0 errors, 0 warnings`, and P4 64K / S31 `mm/` compile with **0 warnings**. `ae12399daabb` adds 2 undocumented-compatible warnings for `"raspberrypi,dsi-5inch"`.
 - [ ] **[DEFERRED | SCOPE] Phase 4 (`arch/riscv/mm/` P4 MMU, `sched` hooks, radio `.inc` OSI shim)** — explicitly excluded from the upstreaming refactor scope.
 - [ ] **[NOT TESTED] Full 120+-commit incremental bisect build sweep** (skipped earlier under `-j1` wall-clock budget).
 - [ ] **[BLOCKED | HW] S31 Analog/ETM/PARLIO/SPI/UART/SDMMC overlays, Ethernet/USB/display traffic; P4 SDIO Wi-Fi module, Ethernet cable (NO-CARRIER), LP ELF**.
@@ -45,9 +44,20 @@
 
 ## 4. Fixed, Root-Caused & Verified
 
-### Round 15 — Fix 12.25 MiB `kmalloc-64k` Regression & Remove 4 KiB Implementation (`v6.18-esp32-s31-merge-ready` @ `4db5a411137d`, live on `COM9` `#20 SMP`)
-- [x] **[PASS | Root cause of 12.25 MiB `Slab` regression fixed]** After `abbac8e8f536` restored upstream `drivers/mmc/host/dw_mmc.c`, `#define DESC_RING_BUF_SZ PAGE_SIZE` grew `host->ring_size` to `4,096` descriptors on 64 KiB-page P4, setting `mmc->max_segs = 4,096`. `mmc_mq_init_request()` then allocated `64 KiB` scatterlists per blk-mq request (`193 × 64 KiB = 12,352 KiB` in `kmalloc-64k`). Capping `mmc->max_segs = 64` (`max_req_size = 256 KiB`, `max_blk_count = 512`) inside `dw_mci_esp32p4_set_ios()` in `drivers/mmc/host/dw_mmc-espressif.c` (zero upstream edits) reduced `Slab` from `16,320–16,512 kB` → **`4,096 kB`**, `kmalloc-64k` from `196` → **`3 (192K)`**, and raised `MemAvailable` from `6,528–7,360 kB` → **`20,864–20,928 kB`** (`mmcblk2` 4 MiB `dd`: `1.79s` = `2.23 MB/s`). `checkpatch.pl` 0 errors / 0 warnings; `W=1` clean.
-- [x] **[PASS | Apples-to-apples 64K vs 4K evaluation & 4K removal]** Measured `64K #16` vs `4K #15` on `COM9`: `python3` startup was `2.6–3.7×` faster on 64K (`1.75–2.30s` vs `5.51–7.81s`), `25× /bin/true` was `1.7×` faster (`0.71–0.72s` vs `1.21–1.24s`), steady-state loop/IO tied (`0.303s`, `1.02–1.04×`), and with `4db5a411137d` fixed 64K also had more idle free RAM (`20.9 MiB` vs `17.3–18.9 MiB` due to 4K's `2.5–4.6 MiB` `sub4k_shadow_live` buffers). Deleted local `p4-4k-pages` branch and all 4K/diag build artifacts (backed up unrelated `07aff3e43a7f` patch to `scratch/`).
+### Round 16 — CSI Repeat-Open, PMAC Gap CPUHP, `mm/` Warnings & `dsi-5inch` Restore (`80a45b23b1f6`..`ae12399daabb` / `e726f3d`, live on `COM9` `#22 SMP`)
+- [x] **[PASS | `esp32p4-csi` repeat-open LP-11 timeout (`80a45b23b1f6`)]** Reset `CSI_PHY_TEST_CTRL0/1` and widen LP-11 poll (`10 ms → 100 ms`) in `csi_receiver_init()`; power down D-PHY, clear test controls, and pulse `P4_CSI_RESET_MASK` in `csi_receiver_stop()`; switch `start()` error and `stop()` sensor PM release to `pm_runtime_put_sync()`. Repeat opens now pass LP-11 and `STREAMON` consistently (`10/10` consecutive `nreq=2`/`nreq=1` runs captured `10/10` frames @ `50.2–50.3 fps`, `0.199s`). Separate intermittent frame-1 `TIMEOUT 1` tracked in §1.
+- [x] **[PASS | `p4_pmac_verify_gap()` under `CONFIG_HOTPLUG_CPU=y` (`b74b3186f458`)]** Dropped `__ro_after_init` from `p4_pmac_gap_verified[]` and `__init` from `p4_pmac_verify_gap_cpu()`, registered `CPUHP_AP_ONLINE_DYN` to mark online harts with discovered PMAC slots and clear `p4_pmac_gap_verified[]` on offline (kept `p4_pmac_ro_verified[]` `__ro_after_init`). Verified live on `#22 SMP`: `pmac_gap_verified=0x3`, `pmac_ro_verified=0x3,0x3`, **`0` `pmp_refills`** and `trusted_budget_fallbacks=0` under `cow_only=1`, and major 64 KiB speedups:
+  - `python3 -c "pass"`: `2.09s → 0.94s` (`cow_only=0`, **2.22×**), `1.75s → 0.64s` (`cow_only=1`, **2.73×**)
+  - `SMALL` (`sum(i*i)`): `2.12s → 1.32s` (`cow_only=0`), `0.94s` (`cow_only=1`)
+  - `PY2M` (`#21 SMP`): `2.30s → 1.06s` (`cow_only=0`), `0.69s` (`cow_only=1`)
+  - `25× /bin/true` (`#21 SMP`): `0.71–0.72s → 0.65s` (`cow_only=0`), `0.66s` (`cow_only=1`); `mtd2` 4 MiB `dd`: `0.24s → 0.20s`
+- [x] **[PASS | 2 `-Wunused-function` warnings fixed (`fb0b2fba35bc`)]** Guarded `zone_highsize()` under `#ifndef CONFIG_ARCH_COMPACT_PCP_LISTS` (`mm/page_alloc.c`) and `zero_pipe_buf_get()`..`shmem_file_splice_read()` under `#ifndef CONFIG_ESP32P4_SLUB_SUBPAGE` (`mm/shmem.c`). Zero compiler warnings on both P4 64K and S31 `mm/` (`-j1`); `checkpatch.pl` `0 errors, 0 warnings`.
+- [x] **[RESTORED | `raspberrypi,dsi-5inch` panel match (`ae12399daabb`)]** Applied backed-up Pi OS panel patch matching `07aff3e43a7f` (previously live-verified on `#15 SMP`). Re-verification on `#22 SMP` pending physical 5V power-cycle / FPC check (see §1).
+- [x] **[PASS | Firmware submodule pin (`e726f3d`)]** Pinned `linux-esp32-s31` in `~/esp32-s31-linux-firmware` (`s31-merge-ready`) to `ae12399daabb`.
+
+### Round 15 — Fix 12.25 MiB `kmalloc-64k` Regression & Remove 4 KiB Implementation (`4db5a411137d`, live on `COM9` `#20 SMP`)
+- [x] **[PASS | Root cause of 12.25 MiB `Slab` regression fixed]** Capped `mmc->max_segs = 64` (`max_req_size = 256 KiB`, `max_blk_count = 512`) inside `dw_mci_esp32p4_set_ios()` in `drivers/mmc/host/dw_mmc-espressif.c` (zero upstream edits to `dw_mmc.c`), reducing `Slab` from `16,320–16,512 kB → 4,096 kB`, `kmalloc-64k` from `196 → 3 (192K)`, and raising `MemAvailable` from `6,528–7,360 kB → 20,864–20,928 kB` (`mmcblk2` 4 MiB `dd`: `1.79s` = `2.23 MB/s`).
+- [x] **[PASS | Apples-to-apples 64K vs 4K evaluation & 4K removal]** Deleted local `p4-4k-pages` branch and all 4K/diag build artifacts after confirming 64K was `2.6–3.7×` faster on `python3` and had more free RAM once `4db5a411137d` landed.
 
 ### Round 12 — Fix All P4 Regressions With Minimal Upstream Footprint (`c9d9c10c9c5b`..`c32d7e535148` / `4945c57`, live on `COM9` `#16 SMP`)
 - [x] **[PASS | P4 `usbhs`]** Standard `dwc2_of_match_table[]` SoC params in `drivers/usb/dwc2/params.c` (`+43` lines): `hub 1-1:1.0: 4 ports detected`.
