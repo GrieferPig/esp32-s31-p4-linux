@@ -36,6 +36,9 @@ make TARGET=esp32s31 image
 make TARGET=esp32p4 image
 ```
 
+S31 uses the released firmware by default. To test the matching firmware
+review branch, follow the [local firmware build instructions](buildroot-external/package/s31-firmware/README.md).
+
 ### Updating the P4 kernel
 
 The P4 layout stores the XIP kernel separately from CramFS.
