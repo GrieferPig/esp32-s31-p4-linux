@@ -16,6 +16,13 @@ config BR2_PACKAGE_S31_FIRMWARE_ARCHIVE
 	  Deterministic .tar published by esp32-s31-linux-firmware.
 	  Empty until a maintainer produces the matching input package.
 
+config BR2_PACKAGE_S31_FIRMWARE_REVISION
+	string "Firmware producer source revision"
+	help
+	  Exact esp32-s31-linux-firmware commit recorded in the archive.
+	  The archive must also record the selected Linux kernel revision
+	  and clean source trees for every component.
+
 config BR2_PACKAGE_S31_FIRMWARE_SHA256
 	string "Trusted SHA256 of firmware input archive"
 	help

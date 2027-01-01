@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""Check the source revisions in a locally built S31 archive."""
+"""Check the source revisions in an S31 archive."""
 import json
 import sys
 from pathlib import Path

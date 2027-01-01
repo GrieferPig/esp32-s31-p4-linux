@@ -1,22 +1,22 @@
 # SPDX-License-Identifier: BSD-2-Clause
-# Use a trusted local producer build while its release is pending.
+# Verify local and released archives against the same source pins.
+S31_FIRMWARE_REVISION = $(call qstrip,$(BR2_PACKAGE_S31_FIRMWARE_REVISION))
 ifneq ($(strip $(S31_FIRMWARE_DIST)),)
-S31_FIRMWARE_REVISION = f7e75150f5c89195fc71e2e6fc2007fba9b618c0
 S31_FIRMWARE_URL = file://$(abspath $(S31_FIRMWARE_DIST))/s31-firmware-inputs.tar
 S31_FIRMWARE_SHA256 := $(shell awk '$$2 == "s31-firmware-inputs.tar" {print $$1}' "$(S31_FIRMWARE_DIST)/SHA256SUMS")
 ifeq ($(strip $(S31_FIRMWARE_SHA256)),)
 $(error Missing s31-firmware-inputs.tar digest in $(S31_FIRMWARE_DIST)/SHA256SUMS)
 endif
-
+else
+S31_FIRMWARE_URL = $(call qstrip,$(BR2_PACKAGE_S31_FIRMWARE_ARCHIVE))
+S31_FIRMWARE_SHA256 = $(call qstrip,$(BR2_PACKAGE_S31_FIRMWARE_SHA256))
+endif
 define S31_FIRMWARE_CHECK_REVISION
 	python3 $(S31_FIRMWARE_PKGDIR)/check-source.py $(@D)/firmware-inputs.json \
 		$(S31_FIRMWARE_REVISION) $(LINUX_VERSION)
 endef
 S31_FIRMWARE_POST_EXTRACT_HOOKS += S31_FIRMWARE_CHECK_REVISION
-else
-S31_FIRMWARE_URL = $(call qstrip,$(BR2_PACKAGE_S31_FIRMWARE_ARCHIVE))
-S31_FIRMWARE_SHA256 = $(call qstrip,$(BR2_PACKAGE_S31_FIRMWARE_SHA256))
-endif
+
 S31_FIRMWARE_VERSION = $(S31_FIRMWARE_SHA256)
 S31_FIRMWARE_DL_SUBDIR = s31-firmware/$(S31_FIRMWARE_VERSION)
 S31_FIRMWARE_SOURCE = $(notdir $(S31_FIRMWARE_URL))
