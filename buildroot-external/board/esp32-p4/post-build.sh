@@ -55,7 +55,6 @@ rm -rf \
 	"${target_dir}/usr/bin/canplayer" \
 	"${target_dir}/usr/bin/mcp251xfd-dump" \
 	"${target_dir}"/usr/lib/python3.*/tomllib \
-	"${target_dir}"/usr/lib/python3.*/inspect.pyc \
 	"${target_dir}"/usr/lib/python3.*/typing.pyc \
 	"${target_dir}"/usr/lib/python3.*/configparser.pyc \
 	"${target_dir}"/usr/lib/python3.*/ipaddress.pyc \

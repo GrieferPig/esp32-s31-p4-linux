@@ -78,7 +78,6 @@ rm -rf \
 	"${target_dir}"/usr/lib/libnl-idiag-3.so* \
 	"${target_dir}"/usr/lib/libnl-cli-3.so* \
 	"${target_dir}"/usr/lib/python3.*/tomllib \
-	"${target_dir}"/usr/lib/python3.*/inspect.pyc \
 	"${target_dir}"/usr/lib/python3.*/typing.pyc \
 	"${target_dir}"/usr/lib/python3.*/configparser.pyc \
 	"${target_dir}"/usr/lib/python3.*/ipaddress.pyc \

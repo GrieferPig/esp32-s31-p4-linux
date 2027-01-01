@@ -75,8 +75,7 @@ rm -rf \
 	"${pydir}/optparse.pyc" \
 	"${pydir}/_pyio.pyc" \
 	"${pydir}/_pydatetime.pyc" \
-	"${pydir}/_ast_unparse.pyc" \
-	"${pydir}/dis.pyc"
+	"${pydir}/_ast_unparse.pyc"
 
 # Keep UTF-8, ASCII, Latin-1, IDNA, and common encodings; drop legacy codepages
 if [ -d "${pydir}/encodings" ]; then
@@ -99,7 +98,7 @@ if [ -d "${pydir}/lib-dynload" ]; then
 		[ -f "$f" ] || continue
 		base="$(basename "$f")"
 		case "$base" in
-			_socket.*|_json.*|zlib.*|unicodedata.*|math.*|_struct.*|binascii.*|select.*|fcntl.*|_posixsubprocess.*|array.*|_heapq.*|_bisect.*|_random.*|_sha2.*|_md5.*|_blake2.*|_datetime.*|_csv.*|termios.*|mmap.*|resource.*|grp.*|syslog.*)
+			_socket.*|_json.*|zlib.*|unicodedata.*|math.*|_struct.*|binascii.*|select.*|fcntl.*|_posixsubprocess.*|array.*|_heapq.*|_bisect.*|_random.*|_sha1.*|_sha2.*|_sha3.*|_opcode.*|_md5.*|_blake2.*|_datetime.*|_csv.*|termios.*|mmap.*|resource.*|grp.*|syslog.*)
 				;;
 			*)
 				rm -f "$f"
