@@ -1,0 +1,33 @@
+From: GrieferPig <grieferpig@163.com>
+Subject: [PATCH] nslookup: accept inline comments in resolv.conf
+
+The udhcpc default script annotates nameservers with the interface name.
+Strip resolver comments and parse the nameserver as a single token so
+nslookup does not pass the comment or trailing whitespace to getaddrinfo.
+
+Signed-off-by: GrieferPig <grieferpig@163.com>
+---
+--- a/networking/nslookup.c
++++ b/networking/nslookup.c
+@@ -1098,6 +1098,10 @@
+ 			char *p, *arg;
+ 			char *tokstate;
+ 
++			p = strpbrk(line, "#;");
++			if (p)
++				*p = '\0';
++
+ 			p = strtok_r(line, " \t\n", &tokstate);
+ 			if (!p)
+ 				continue;
+@@ -1127,7 +1131,9 @@
+ 				continue;
+ 
+ 			/* nameserver DNS */
+-			add_ns(xstrdup(arg));
++			arg = strtok(arg, " \t\r");
++			if (arg)
++				add_ns(xstrdup(arg));
+ 		}
+ 
+ 		fclose(resolv);
