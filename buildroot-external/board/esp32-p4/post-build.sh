@@ -34,7 +34,7 @@ fi
 "${script_dir}/../esp32-common/prune-python3.sh" "$target_dir"
 "${script_dir}/fix-p4-shlibs.sh" "$target_dir"
 
-# Keep P4 CramFS comfortably inside its 14.23 MiB slot: drop unused kernel module
+# Keep P4 CramFS within its partition by dropping unused kernel module
 # metadata, Perl-only i2c-tools helpers, desktop ALSA card configs, and secondary
 # CAN utilities while keeping all core GPIO/I2C/CAN/DTC/ALSA tools and Python.
 rm -rf \

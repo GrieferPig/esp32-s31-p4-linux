@@ -36,6 +36,29 @@ make TARGET=esp32s31 image
 make TARGET=esp32p4 image
 ```
 
+### Updating the P4 kernel
+
+The P4 layout stores the XIP kernel separately from CramFS.
+Use a fresh Buildroot output directory when upgrading from the layout
+that stored `/boot/xipImage` inside CramFS.
+
+For the first migration, back up `persist` and install the matching SPL,
+U-Boot, FIT header, kernel, rootfs and board DTB together. The full flash
+image overwrites data in `persist`, which still starts at `0xe8c000`.
+
+For later updates, use files from the same build under
+`out-buildroot-esp32p4/images/`. With unchanged U-Boot and DTB, a kernel
+update requires only these two writes.
+
+| Flash offset | File |
+|---|---|
+| `0xe000` | `fit/<board>/p4-fit-header.dtb` |
+| `0x40000` | `xipImage` |
+
+The FIT header records the size and SHA-256 digest of the kernel, U-Boot
+and DTB. If the DTB changes too, write `fit/<board>/p4-dtb.bin` at
+`0xe7c000`. Update `rootfs.cramfs` independently at `0x7e0000`.
+
 ## Documentation
 
 ~[Over here](...)~
