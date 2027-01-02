@@ -107,8 +107,7 @@ jobs:
         env:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          subject="${COMMIT_MESSAGE#release:}"
-          subject="$(printf '%s' "$subject" | tr '\n' ' ' | sed 's/^[[:space:]]*//')"
+          read -r subject <<< "${COMMIT_MESSAGE#release:}"
           if [[ "$subject" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             printf 'tag=%s\ntitle=%s\n' "$subject" "$subject" >> "$GITHUB_OUTPUT"
           else
