@@ -9,8 +9,42 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  prepare:
     if: github.event_name == 'workflow_dispatch' || github.ref != 'refs/heads/main' || startsWith(github.event.head_commit.message, 'release:')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      title: ${{ steps.release.outputs.title }}
+    steps:
+      - name: Prepare release metadata
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: release
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          read -r subject <<< "${COMMIT_MESSAGE#release:}"
+          if [[ "$subject" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'tag=%s\ntitle=%s\n' "$subject" "$subject" >> "$GITHUB_OUTPUT"
+          else
+            timestamp="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            printf 'tag=ci-%s-%s\n' "${GITHUB_SHA:0:12}" "$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+            printf 'title=%s: %s\n' "$timestamp" "$subject" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Pin the source before main can advance during the image builds.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.release.outputs.tag != ''
+
+      - name: Tag the release commit without moving existing tags
+        if: steps.release.outputs.tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: git push origin "$GITHUB_SHA:refs/tags/$RELEASE_TAG"
+
+  build:
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -75,14 +109,14 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [build]
+    needs: [prepare, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
 
     steps:
       - name: Check out source
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: needs.prepare.outputs.tag != ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -101,29 +135,20 @@ jobs:
           path: ${{ runner.temp }}/full-flash-images/
           if-no-files-found: error
 
-      - name: Prepare release metadata
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        id: release
-        env:
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-        run: |
-          read -r subject <<< "${COMMIT_MESSAGE#release:}"
-          if [[ "$subject" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            printf 'tag=%s\ntitle=%s\n' "$subject" "$subject" >> "$GITHUB_OUTPUT"
-          else
-            timestamp="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-            printf 'tag=ci-%s-%s\n' "${GITHUB_SHA:0:12}" "$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
-            printf 'title=%s: %s\n' "$timestamp" "$subject" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Publish full-flash images to GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: needs.prepare.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          RELEASE_TITLE: ${{ steps.release.outputs.title }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_TITLE: ${{ needs.prepare.outputs.title }}
         run: |
+          # Passing --target rechecks workflow permissions against the new main.
+          tagged_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)"
+          if [[ "$tagged_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $RELEASE_TAG does not point to the built commit $GITHUB_SHA"
+            exit 1
+          fi
           gh release create "$RELEASE_TAG" \
             "$RUNNER_TEMP"/full-flash-images/*.bin \
-            --target "$GITHUB_SHA" --title "$RELEASE_TITLE" \
+            --verify-tag --title "$RELEASE_TITLE" \
             --notes-file buildroot-external/board/esp32-s31/release-notes.md
