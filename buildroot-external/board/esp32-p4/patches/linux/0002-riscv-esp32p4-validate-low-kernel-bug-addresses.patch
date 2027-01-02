@@ -1,0 +1,28 @@
+Subject: [PATCH] riscv: esp32p4: Accept kernel text below vmalloc in BUG validation
+
+ESP32-P4 maps XIP kernel text in flash below VMALLOC_START. Rejecting
+these addresses prevents report_bug() from finding WARN entries, so a
+recoverable DRM vblank timeout instead reaches die() and panics.
+
+Accept known kernel text addresses below vmalloc on P4. Preserve the
+existing safe instruction read and breakpoint opcode validation.
+
+Upstream: Pending
+
+diff --git a/arch/riscv/kernel/traps.c b/arch/riscv/kernel/traps.c
+index 07bfeb4ae483..6c122eb14538 100644
+--- a/arch/riscv/kernel/traps.c
++++ b/arch/riscv/kernel/traps.c
+@@ -520,7 +520,12 @@ int is_valid_bugaddr(unsigned long pc)
+ {
+ 	bug_insn_t insn;
+ 
++#ifdef CONFIG_ESP32P4_MMU
++	/* P4 kernel text also lives below vmalloc in flash and SRAM. */
++	if (pc < VMALLOC_START && !kernel_text_address(pc))
++#else
+ 	if (pc < VMALLOC_START)
++#endif
+ 		return 0;
+ 	if (get_kernel_nofault(insn, (bug_insn_t *)pc))
+ 		return 0;
